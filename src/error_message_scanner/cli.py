@@ -2,19 +2,26 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__, baseline, output
 from .model import SEVERITIES
-from .scan import BY_NAME, ScanResult, scan
+from .scan import BY_NAME, MAX_SCAN_SECONDS, ScanResult, scan
+from .workers import end_with_parent
+
+# Set by the Composer package's launcher, which cannot pass a signal on.
+END_WITH_PARENT = "ERROR_MESSAGE_SCANNER_ENDS_WITH_PARENT"
 
 
 def _count(text: str) -> int:
-    number = int(text)
-    if number < 0:
-        raise argparse.ArgumentTypeError("must be 0 or more")
-    return number
+    if not (text.isascii() and text.isdigit() and len(text) < 10):
+        raise argparse.ArgumentTypeError(f"{output.clean(text, 40)!r} is not a whole number of 0 or more")
+    return int(text)
 
 
 def _language(text: str) -> str:
@@ -53,18 +60,105 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-partial", action="store_true", help="do not exit with 2 for files whose syntax was not understood"
     )
+    parser.add_argument(
+        "--time-limit", type=_count, default=MAX_SCAN_SECONDS, metavar="SECONDS",
+        help=f"stop after this long and name the files not reached, 0 for no limit ({MAX_SCAN_SECONDS})",
+    )
     parser.add_argument("--version", action="version", version=__version__)
     return parser
 
 
+def _why_not_there(path: Path) -> str:
+    """What is wrong with the path to scan, or an empty text."""
+    shown = output.clean(str(path))
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return f"There is nothing at {shown}. Check the path and try again."
+    except (OSError, ValueError) as error:
+        why = getattr(error, "strerror", None) or error
+        return f"{shown} could not be opened: {why}. Check that you may read it and the folders above it."
+    return ""
+
+
+def _drop_output() -> None:
+    """Python writes what is left of the output when it ends, which would fail once more."""
+    with open(os.devnull, "w") as nowhere:
+        os.dup2(nowhere.fileno(), sys.stdout.fileno())
+
+
+def _write(text: str) -> bool:
+    """Writes the report. False when it could not be written, which has then been said."""
+    if sys.stdout is None:
+        print("The report could not be written: the output is closed.", file=sys.stderr)
+        return False
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except BrokenPipeError:  # error-scan: ok the reader, such as head, closed the pipe on purpose
+        _drop_output()
+    except OSError as error:
+        _drop_output()
+        why = f"The report could not be written: {error.strerror}. Free some space or write it elsewhere."
+        print(why, file=sys.stderr)
+        return False
+    return True
+
+
+def _stop(*_: object) -> None:
+    raise KeyboardInterrupt
+
+
+@contextmanager
+def _stopped_by_signals() -> Iterator[None]:
+    """Ends the scan as Ctrl-C does when it is told to stop, with code 2 and no worker left behind."""
+    before = {}
+    if threading.current_thread() is threading.main_thread():
+        if os.environ.get(END_WITH_PARENT) and hasattr(signal, "SIGTERM"):
+            end_with_parent(signal.SIGTERM)
+        for name in ("SIGTERM", "SIGHUP"):
+            sign = getattr(signal, name, None)
+            # `nohup` has a program pass over SIGHUP.
+            if sign is not None and signal.getsignal(sign) == signal.SIG_DFL:
+                before[sign] = signal.signal(sign, _stop)
+    try:
+        yield
+    finally:
+        for sign, kept in before.items():
+            signal.signal(sign, kept)
+
+
 def main(argv: list[str] | None = None) -> int:
+    """Runs one scan. Code 1 means findings, so a fault in here must not end with it."""
+    try:
+        with _stopped_by_signals():
+            return _main(argv)
+    except SystemExit:
+        # The help and the version are printed by then, which can fail as any output can.
+        if not _write(""):
+            return 2
+        raise
+    except KeyboardInterrupt:
+        print("The scan was stopped before it finished.", file=sys.stderr)
+        return 2
+    except Exception as error:  # noqa: BLE001 - said to the person, with the code for a scan that did not finish
+        fault = output.clean(f"{type(error).__name__}: {error}".rstrip(": "))
+        print(
+            f"The scan could not finish because of a fault in the scanner ({fault}). "
+            "Try --exclude to leave out the folder it happened in.",
+            file=sys.stderr,
+        )
+        return 2
+
+
+def _main(argv: list[str] | None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             # Scanned code can hold characters this console cannot show.
             stream.reconfigure(errors="replace")
     options = _parser().parse_args(argv)
-    if not options.path.exists():
-        print(f"There is nothing at {options.path}. Check the path and try again.", file=sys.stderr)
+    if wrong := _why_not_there(options.path):
+        print(wrong, file=sys.stderr)
         return 2
 
     def unfinished(result: ScanResult) -> bool:
@@ -73,11 +167,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         known = baseline.read(options.baseline) if options.baseline else set()
         result = scan(
-            options.path, options.exclude, all_messages=options.all_messages, languages=options.language
+            options.path, options.exclude, all_messages=options.all_messages, languages=options.language, apart=True,
+            seconds=options.time_limit,
         )
         if options.write_baseline:
-            baseline.write(options.write_baseline, result.findings)
-            print(f"Recorded {len(result.findings)} findings in {options.write_baseline}.")
+            baseline.write(options.write_baseline, result.findings, options.path)
+            written = _write(
+                f"Recorded {len(result.findings)} findings in {output.clean(str(options.write_baseline))}.\n"
+            )
             for problem in result.problems:
                 print(f"NOT CHECKED: {output.clean(problem)}", file=sys.stderr)
             for path in result.partly_read:
@@ -85,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Read only in part, the syntax was not understood or nests too deep: {shown}", file=sys.stderr)
             if result.nothing_read:
                 print("No code was checked: none of it is in a language asked for and read here.", file=sys.stderr)
-            return 2 if unfinished(result) else 0
+            return 2 if unfinished(result) or not written else 0
     except baseline.BaselineError as error:
         print(error, file=sys.stderr)
         return 2
@@ -95,12 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         text = output.as_json(result, new, hidden, options.all_messages)
     else:
         text = output.as_text(result, new, hidden, options.limit, options.where, options.all_messages)
-    try:
-        sys.stdout.write(text)
-        sys.stdout.flush()
-    except BrokenPipeError:  # error-scan: ok the reader, such as head, closed the pipe on purpose
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-    if unfinished(result):
+    if not _write(text) or unfinished(result):
         return 2
     if options.fail_on == "never":
         return 0

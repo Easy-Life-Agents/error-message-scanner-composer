@@ -15,6 +15,11 @@ GENERIC_ERRORS = GENERIC_EXCEPTIONS | {
 IN_A_VARIABLE = "Its text is held in a variable or made by another call."
 ACCEPTED = "A comment in the code gives a reason for it."
 
+# The most of a message that is repeated in a report.
+MAX_SHOWN = 2000
+# Languages whose plainest error is called Error and not Exception.
+NAMES_ERRORS = {"JavaScript", "TypeScript", "Java", "Twig", "HTML", "Svelte"}
+
 
 def _is_silent(handler: Handler) -> bool:
     if handler.reports or handler.raises or handler.uses_error:
@@ -74,13 +79,13 @@ def find(path: str, facts: FileFacts, language: str = "") -> tuple[list[Finding]
 
     entries: list[tuple[MessageEntry, list[Finding]]] = []
     dropped = {(f.line, f.source): f for f in findings if f.rule == "lost-cause"}
-    generic = GENERIC_ERRORS if language in ("JavaScript", "Java", "Twig") else GENERIC_EXCEPTIONS
+    generic = GENERIC_ERRORS if language in NAMES_ERRORS else GENERIC_EXCEPTIONS
     for report in facts.reports:
         finding, reason, score, missing = _judge(report, add, generic)
         if not report.listed:
             continue
         about = [f for f in (finding, dropped.get((report.line, report.source))) if f is not None]
-        text = report.message.text.strip() if report.message and reason != IN_A_VARIABLE else ""
+        text = report.message.text.strip()[:MAX_SHOWN] if report.message and reason != IN_A_VARIABLE else ""
         entry = MessageEntry(
             text=text or None, source=report.source, language=language, path=path, line=report.line,
             function=report.function.name if report.function else "", call=report.call, level=report.level,
@@ -99,6 +104,13 @@ def find(path: str, facts: FileFacts, language: str = "") -> tuple[list[Finding]
 def _judge(report: Report, add, generic: set[str]) -> tuple[Finding | None, str | None, int | None, list[str]]:
     """The finding about a report, or why there is none to give, with its score and what it lacks."""
     where = (report.line, report.source, report.function)
+    if report.message is None and report.call.startswith("exit "):
+        finding = add(
+            "no-message", "medium", *where, f"The script stops here with code {report.call[5:]} and says nothing.",
+            suggestion="Say what was wrong and what to do next, on the error output, before the exit.",
+            goes_to=report.goes_to, score=0,
+        )
+        return finding, None if finding else ACCEPTED, 0, []
     if report.message is None:
         raised = report.call.rpartition(" ")[2]
         if report.scored and report.call.startswith(("raise ", "throw ", "new ")):
@@ -128,7 +140,7 @@ def _judge(report: Report, add, generic: set[str]) -> tuple[Finding | None, str 
         return None, None, score, missing
     finding = add(
         "vague-message" if score <= 1 else "weak-message", "medium" if score <= 1 else "low", *where,
-        f'"{report.message.text.strip()}" does not say {_join(missing)}.',
+        f'"{report.message.text.strip()[:MAX_SHOWN]}" does not say {_join(missing)}.',
         suggestion=suggest(report), goes_to=report.goes_to, score=score, missing=missing,
     )
     return finding, None if finding else ACCEPTED, score, missing

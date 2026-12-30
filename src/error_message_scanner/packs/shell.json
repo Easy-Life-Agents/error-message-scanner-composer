@@ -1,0 +1,7 @@
+{
+  "calls": [
+    {"names": ["die", "fail", "fatal", "abort", "bail", "croak", "error", "err", "error_exit", "err_exit", "exit_error", "exit_with_error", "log_error", "log_err", "log_fatal", "print_error", "echo_error", "show_error", "log_warn", "log_warning", "warn", "warning"], "goes_to": "console", "text_only": true}
+  ],
+  "exceptions": [],
+  "wrappers": {}
+}

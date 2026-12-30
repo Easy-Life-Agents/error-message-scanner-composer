@@ -43,10 +43,11 @@ class PhpPack(LanguagePack):
     name = "PHP"
     extensions = (".php", ".phtml", ".inc", ".module", ".install", ".theme", ".profile", ".engine")
     rule_pack = "php"
+    class_types = frozenset({"class_declaration"})
     function_types = frozenset({"function_definition", "method_declaration"})
     handler_type = "catch_clause"
 
-    def grammar(self) -> object:
+    def grammar(self, extension: str = "") -> object:
         return tree_sitter_php.language_php()
 
     def read_function(self, node: Node, above: Above | None) -> Function:
@@ -136,7 +137,7 @@ class PhpPack(LanguagePack):
         name, value = node.child_by_field_name("name"), node.child_by_field_name("default_value")
         if value is None or not text_of(name).lower().endswith("message"):
             return
-        owner = next((n for n in state.around() if n.type == "class_declaration"), None)
+        owner = state.above.owner if state.above is not None else None
         base = next((c for c in owner.named_children if c.type == "base_clause"), None) if owner else None
         if base is not None and text_of(base).endswith("Constraint"):
             call = f"{text_of(owner.child_by_field_name('name'))}::{text_of(name)}"

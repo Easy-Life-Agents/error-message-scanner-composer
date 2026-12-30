@@ -84,9 +84,7 @@ def missing_points(report: Report) -> list[str]:
     if not any(not mentions(v, names) for v in message.values) and not NAMED_ITEM.search(literal):
         missing.append(ITEM)
     # A person's message may leave the cause to a log line beside it.
-    logged = report.goes_to == SCREEN and any(
-        r.has_cause and r.goes_to != SCREEN for r in (report.handler.reports if report.handler else ())
-    )
+    logged = report.goes_to == SCREEN and report.handler is not None and report.handler.is_logged
     if not (report.has_cause or logged or REASON.search(literal) or len(telling) >= FULL_DESCRIPTION):
         missing.append(CAUSE)
     if not STEP.search(literal):

@@ -25,6 +25,12 @@ class CurlyPack(LanguagePack):
     created_type = ""
     string_types: frozenset[str] = frozenset()
     identifier_types: frozenset[str] = frozenset({"identifier"})
+    # What may stand around an expression without changing it.
+    wrapping_types: frozenset[str] = frozenset({"parenthesized_expression"})
+
+    def unwrap(self, node: Node) -> Node:
+        """What stands inside parentheses, or before `as Type`."""
+        return next((c for c in node.named_children if c.type not in self.comment_types), node.named_children[0])
 
     def split(self, node: Node) -> tuple[str, str]:
         """The text before a call's name, and the name."""
@@ -82,8 +88,8 @@ class CurlyPack(LanguagePack):
     def _visit_throw(self, node: Node, state: State) -> None:
         state.note_raise()
         thrown = next((c for c in node.named_children if c.type not in self.comment_types), None)
-        while thrown is not None and thrown.type == "parenthesized_expression" and thrown.named_children:
-            thrown = thrown.named_children[0]
+        while thrown is not None and thrown.type in self.wrapping_types and thrown.named_children:
+            thrown = self.unwrap(thrown)
         if thrown is None:
             return
         told = thrown.type in self.string_types or thrown.type == "binary_expression"
@@ -100,7 +106,7 @@ class CurlyPack(LanguagePack):
 
     def _visit_created(self, node: Node, state: State) -> None:
         """An error made here and thrown or handed on later."""
-        parent = next((n for n in state.around() if n.type != "parenthesized_expression"), None)
+        parent = next((n for n in state.around() if n.type not in self.wrapping_types), None)
         if parent is None or parent.type == "throw_statement" or not ERROR_TYPE.search(self.created_name(node)):
             return
         state.note_raise()
@@ -130,8 +136,8 @@ class CurlyPack(LanguagePack):
             return False
         if node.type in self.string_types:
             return True
-        if node.type == "parenthesized_expression":
-            return any(self.holds_text(c, rules, depth + 1) for c in node.named_children)
+        if node.type in self.wrapping_types and node.named_children:
+            return self.holds_text(self.unwrap(node), rules, depth + 1)
         if node.type == "binary_expression" and text_of(node.child_by_field_name("operator")) == "+":
             sides = (node.child_by_field_name("right"), node.child_by_field_name("left"))
             return any(side is not None and self.holds_text(side, rules, depth + 1) for side in sides)
@@ -153,9 +159,8 @@ class CurlyPack(LanguagePack):
             message.add_value(text_of(node))
         elif node.type in self.string_types:
             self.add_string(node, message)
-        elif node.type == "parenthesized_expression":
-            for child in node.named_children:
-                go(child)
+        elif node.type in self.wrapping_types and node.named_children:
+            go(self.unwrap(node))
         elif node.type == "binary_expression" and text_of(node.child_by_field_name("operator")) == "+":
             go(node.child_by_field_name("left"))
             go(node.child_by_field_name("right"))

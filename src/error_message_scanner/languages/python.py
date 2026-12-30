@@ -25,7 +25,7 @@ class PythonPack(LanguagePack):
     function_types = frozenset({"function_definition"})
     handler_type = "except_clause"
 
-    def grammar(self) -> object:
+    def grammar(self, extension: str = "") -> object:
         return tree_sitter_python.language()
 
     def read_function(self, node: Node, above: Above | None) -> Function:

@@ -1,7 +1,7 @@
 # Error Message Scanner for Composer
 
-Finds errors that are hidden and error messages that are too vague to debug, in PHP, Twig, JavaScript, Python and Java
-code. It knows Drupal's own calls. It only reads the code. It never runs it, changes it or sends it anywhere.
+Finds errors that are hidden and error messages that are too vague to debug, in PHP, Twig, JavaScript, TypeScript,
+Svelte, HTML, Python, Java and shell code. It knows Drupal's own calls. It only reads the code. It never runs it, changes it or sends it anywhere.
 
     composer require --dev easy-life-agents/error-message-scanner
     vendor/bin/error-message-scanner web/modules/custom
@@ -25,6 +25,9 @@ above works in both.
     $command = [PHP_BINARY, $folder . '/bin/error-message-scanner', $path, '--format', 'json'];
 
 Exit code 0 means no findings, 1 means there are findings, and 2 means the scan is not complete.
+
+The JSON holds pieces of the code that was scanned. Escape every value before you show it on a page, and give the
+process a time limit.
 
 ## More
 

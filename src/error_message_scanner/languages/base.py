@@ -17,7 +17,7 @@ ACCEPT = re.compile(r"error-scan:\s*ok\b[\s:-]*(.*)", re.IGNORECASE)
 MAX_DEPTH = 100
 # A comment starting further right than this stands beside code.
 MAX_INDENT = 500
-MAX_RECEIVER = 5000
+MAX_RECEIVER = 1000
 # Names kept for one caught error.
 MAX_NAMES = 200
 NAME = re.compile(r"[\w$]+")
@@ -117,6 +117,8 @@ class Above:
     above: Above | None
     # How many calls, assignments and catches this one is inside.
     nested: int = 0
+    # The class around the node, so that nobody has to search for it again and again.
+    owner: Node | None = None
 
     def nodes(self) -> Iterator[Node]:
         place: Above | None = self
@@ -131,13 +133,15 @@ class LanguagePack:
     rule_pack = ""
     function_types: frozenset[str] = frozenset()
     handler_type = ""
+    class_types: frozenset[str] = frozenset()
     comment_types: frozenset[str] = frozenset({"comment"})
     nesting_types = frozenset({"arguments", "argument_list", "assignment", "assignment_expression"})
 
     def __init__(self) -> None:
-        self._language: Language | None = None
+        self._languages: dict[str, Language] = {}
 
-    def grammar(self) -> object:
+    def grammar(self, extension: str = "") -> object:
+        """The parser's language. Few packs have more than one and need the file's extension."""
         raise NotImplementedError
 
     def visit(self, node: Node, state: State) -> None:
@@ -162,22 +166,22 @@ class LanguagePack:
         """Adds the text and values of an expression to `message`."""
         raise NotImplementedError
 
-    def read(self, source: bytes, rules: Rules) -> FileFacts:
-        if self._language is None:
-            self._language = Language(self.grammar())
-        tree = Parser(self._language).parse(source)
+    def read(self, source: bytes, rules: Rules, extension: str = "") -> FileFacts:
+        if extension not in self._languages:
+            self._languages[extension] = Language(self.grammar(extension))
+        tree = Parser(self._languages[extension]).parse(source)
         facts = FileFacts(partly_read=tree.root_node.has_error)
         # An explicit stack: generated code can nest deeper than Python's own limit.
         stack: list[tuple[Node, Above | None, Function | None, Handler | None]] = [(tree.root_node, None, None, None)]
         comments: list[tuple[Node, Handler | None]] = []
-        while stack:
+        while stack and not facts.full:
             node, above, function, handler = stack.pop()
             if node.type in self.comment_types:
                 comments.append((node, handler))
                 continue
             if node.type in self.function_types:
                 function = self.read_function(node, above) or function
-            if self.is_handler(node, above):
+            if self.is_handler(node, above) and facts.has_room(node.end_byte - node.start_byte):
                 parent, handler = handler, self.read_handler(node)
                 handler.parent, handler.function = parent, function
                 facts.handlers.append(handler)
@@ -190,7 +194,8 @@ class LanguagePack:
                     # Only generated code goes this deep, and each level repeats the text of those inside it.
                     facts.partly_read = True
                     continue
-                here = Above(node, above, nested)
+                owner = node if node.type in self.class_types else above.owner if above is not None else None
+                here = Above(node, above, nested, owner)
                 stack.extend((child, here, function, handler) for child in reversed(node.children))
         self._read_comments(comments, source, facts)
         return facts
@@ -246,6 +251,8 @@ class State:
     def error_names(self) -> set[str]:
         if self.handler is None:
             return set()
+        if self.handler.parent is None:
+            return self.handler.error_names
         return set().union(*(h.error_names for h in self.handler.chain()))
 
     def note_assignment(self, name: str, value: str) -> None:
@@ -273,11 +280,12 @@ class State:
             self.handler.raises = True
 
     def note_unchained(self, node: Node) -> None:
-        if self.handler is not None:
+        if self.handler is not None and self.facts.has_room(node.end_byte - node.start_byte):
             self.handler.unchained.append((line_of(node), text_of(node)))
 
     def suppress(self, node: Node) -> None:
-        self.facts.suppressions.append(Suppression(line_of(node), text_of(node), self.function))
+        if self.facts.has_room(node.end_byte - node.start_byte):
+            self.facts.suppressions.append(Suppression(line_of(node), text_of(node), self.function))
 
     def report(
         self, node: Node, call: str, rule: CallRule, arguments: Arguments, has_cause: bool,
@@ -300,6 +308,8 @@ class State:
         silent = level is None and (rule.needs_level or (rule.goes_to == LOG and is_quiet(arguments)))
         cause = has_cause or rule.has_cause or mentions(arguments.source, self.error_names())
         if rule.text_only and not (cause or (message and message.literal.strip())):
+            return
+        if not self.facts.has_room(node.end_byte - node.start_byte):
             return
         # `requireNonNull(user, "user")` names what is missing, which is all it is there to do.
         named = rule.name_is_enough and message is not None and bool(BARE_NAME.fullmatch(message.literal.strip()))

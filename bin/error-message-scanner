@@ -21,6 +21,26 @@ function stop(string $message): never
     exit(2);
 }
 
+/**
+ * The full path of a program. Windows would also run one out of the current folder.
+ *
+ * Other systems only look where PATH says, so a name is enough there.
+ */
+function program(string $name): ?string
+{
+    if (PHP_OS_FAMILY !== 'Windows' || preg_match('~[\\\\/]~', $name)) {
+        return $name;
+    }
+    foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $folder) {
+        $file = rtrim($folder, '\\/') . "\\$name.exe";
+        if (preg_match('~^([A-Za-z]:|\\\\)[\\\\/]~', $folder) && is_file($file)) {
+            return $file;
+        }
+    }
+
+    return null;
+}
+
 /** Runs a command without a shell, so no argument can be taken for a command. */
 function run(array $command, array $streams, ?string &$output = null, ?array $environment = null): int
 {
@@ -48,7 +68,12 @@ $newer = null;
 $seen = [];
 foreach ($offered as $name) {
     $version = '';
-    $ask = [$name, '-c', 'import sys; print("%d.%d" % sys.version_info[:2])'];
+    $name = program($name);
+    if ($name === null) {
+        continue;
+    }
+    // -I keeps the check itself from running code out of the current folder.
+    $ask = [$name, '-I', '-c', 'import sys; print("%d.%d" % sys.version_info[:2])'];
     if (run($ask, [1 => ['pipe', 'w'], 2 => $silent], $version) !== 0 || !preg_match('/^\d+\.\d+$/', $version)) {
         continue;
     }
@@ -73,10 +98,13 @@ if ($python === null) {
 
 $environment = getenv();
 $environment['PYTHONPATH'] = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'src';
+// Stopping this process then stops the scan as well, on Linux.
+$environment['ERROR_MESSAGE_SCANNER_ENDS_WITH_PARENT'] = '1';
 // -B writes nothing into this package. -P never runs code from the folder being scanned.
 $command = [$python, '-B', '-P', '-m', 'error_message_scanner', ...array_slice($argv, 1)];
 $code = run($command, [STDIN, STDOUT, STDERR], environment: $environment);
 if ($code === 127) {
     stop("The scanner could not start with $python. Set ERROR_MESSAGE_SCANNER_PYTHON to the full path of another Python.");
 }
-exit($code < 0 ? 2 : $code);
+// Anything else is not the scanner's own code: PHP gives the number of a signal here as if it were one.
+exit(in_array($code, [0, 1, 2], true) ? $code : 2);

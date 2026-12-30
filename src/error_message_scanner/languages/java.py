@@ -26,6 +26,7 @@ class JavaPack(CurlyPack):
     name = "Java"
     extensions = (".java",)
     rule_pack = "java"
+    class_types = frozenset({"class_declaration"})
     function_types = frozenset({"method_declaration", "constructor_declaration"})
     handler_type = "catch_clause"
     comment_types = frozenset({"line_comment", "block_comment"})
@@ -33,7 +34,7 @@ class JavaPack(CurlyPack):
     created_type = "object_creation_expression"
     string_types = frozenset({"string_literal"})
 
-    def grammar(self) -> object:
+    def grammar(self, extension: str = "") -> object:
         return tree_sitter_java.language()
 
     def read_function(self, node: Node, above: Above | None) -> Function | None:
@@ -72,7 +73,7 @@ class JavaPack(CurlyPack):
 
     @staticmethod
     def _extends_error(state: State) -> bool:
-        owner = next((n for n in state.around() if n.type == "class_declaration"), None)
+        owner = state.above.owner if state.above is not None else None
         parent = owner.child_by_field_name("superclass") if owner else None
         return parent is not None and bool(re.search(r"(Error|Exception)$", text_of(parent)))
 

@@ -16,6 +16,7 @@ FUNCTIONS = {"arrow_function", "function_expression"}
 SHOWN = CallRule(names=frozenset(), goes_to=SCREEN, text_only=True, in_catch=True)
 SHOWN_PROPERTIES = {"textContent", "innerText", "innerHTML"}
 MAX_ARGUMENTS = 10
+HOLDERS = {"variable_declarator", "pair", "assignment_expression", "field_definition", "public_field_definition"}
 MESSAGE_KEYS = {"error", "message", "detail", "msg"}
 
 
@@ -23,6 +24,7 @@ class JavaScriptPack(CurlyPack):
     name = "JavaScript"
     extensions = (".js", ".mjs", ".cjs", ".jsx")
     rule_pack = "javascript"
+    class_types = frozenset({"class_declaration", "abstract_class_declaration", "class"})
     function_types = frozenset(
         {"function_declaration", "generator_function_declaration", "method_definition", *FUNCTIONS}
     )
@@ -32,18 +34,18 @@ class JavaScriptPack(CurlyPack):
     string_types = frozenset({"string", "template_string"})
     identifier_types = frozenset({"identifier", "shorthand_property_identifier"})
 
-    def grammar(self) -> object:
+    def grammar(self, extension: str = "") -> object:
         return tree_sitter_javascript.language()
 
     def is_handler(self, node: Node, above: Above | None) -> bool:
-        """A `catch` block, or the function handed to a promise's `catch` or as the second one to `then`."""
+        """A `catch` block, or a function handed to `catch`, to `then` as its second one, or to `catchError`."""
         if node.type == self.handler_type:
             return True
         if node.type not in FUNCTIONS or above is None or above.node.type != "arguments" or above.above is None:
             return False
         call = above.above.node
         name = self.split(call)[1] if call.type == self.call_type else ""
-        position = {"catch": 0, "then": 1}.get(name)
+        position = {"catch": 0, "catchError": 0, "then": 1}.get(name)
         if position is None:
             return False
         # Only the first few: a call may be given a great many.
@@ -56,7 +58,7 @@ class JavaScriptPack(CurlyPack):
         if name is None and above is not None:
             holder = above.node
             for field in ("name", "key", "left", "property"):
-                if holder.type in ("variable_declarator", "pair", "assignment_expression", "field_definition"):
+                if holder.type in HOLDERS:
                     name = name or holder.child_by_field_name(field)
         if name is None:
             return None
@@ -76,6 +78,9 @@ class JavaScriptPack(CurlyPack):
                 names.append(text_of(part))
             elif part.type in ("assignment_pattern", "object_assignment_pattern"):
                 waiting.append(part.named_children[0])
+            elif part.type in ("required_parameter", "optional_parameter"):
+                # Its type names nothing the function can use.
+                waiting.append(part.child_by_field_name("pattern") or part.named_children[0])
             elif part.type == "pair_pattern":
                 waiting.append(part.named_children[-1])
             else:
@@ -113,9 +118,12 @@ class JavaScriptPack(CurlyPack):
 
     @staticmethod
     def _extends_error(state: State) -> bool:
-        owner = next((n for n in state.around() if n.type in ("class_declaration", "class")), None)
+        owner = state.above.owner if state.above is not None else None
         heritage = next((c for c in owner.named_children if c.type == "class_heritage"), None) if owner else None
-        return heritage is not None and bool(re.search(r"(Error|Exception)$", text_of(heritage)))
+        parent = heritage.named_children[0] if heritage is not None and heritage.named_children else None
+        if parent is not None and parent.type == "extends_clause":
+            parent = parent.child_by_field_name("value")
+        return parent is not None and bool(re.search(r"(Error|Exception)$", text_of(parent)))
 
     def visit_assignment(self, node: Node, left: Node, right: Node, state: State) -> None:
         super().visit_assignment(node, left, right, state)
