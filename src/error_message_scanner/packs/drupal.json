@@ -1,0 +1,16 @@
+{
+  "calls": [
+    {"names": ["emergency", "alert", "critical", "error", "warning"], "receiver": "(?i)logger_?\\.?factory.*->\\s*get\\(.*\\)$", "goes_to": "log", "keyword": "message"},
+    {"names": ["notice", "info", "debug"], "receiver": "(?i)logger_?\\.?factory.*->\\s*get\\(.*\\)$", "goes_to": "log", "scored": false},
+    {"names": ["log"], "receiver": "(?i)logger_?\\.?factory.*->\\s*get\\(.*\\)$", "goes_to": "log", "message": 1, "keyword": "message", "needs_level": true},
+    {"names": ["addError", "addWarning"], "receiver": "(?i)messenger(\\(\\))?$", "goes_to": "screen", "keyword": "message"},
+    {"names": ["addMessage"], "receiver": "(?i)messenger(\\(\\))?$", "requires": "(?i)error|warning", "goes_to": "screen", "keyword": "message"},
+    {"names": ["setErrorByName", "setError"], "receiver": "(?i)form_?state$", "goes_to": "screen", "message": 1, "keyword": "message"},
+    {"names": ["form_set_error"], "receiver": "", "goes_to": "screen", "message": 1, "keyword": "message"},
+    {"names": ["drupal_set_message"], "receiver": "", "requires": "(?i)error|warning", "goes_to": "screen", "keyword": "message"},
+    {"names": ["watchdog"], "receiver": "", "goes_to": "log", "message": 1},
+    {"names": ["watchdog_exception"], "receiver": "", "goes_to": "log", "message": 2, "has_cause": true, "scored": false, "listed": true},
+    {"names": ["logException"], "receiver": "(^|\\\\)Error$", "goes_to": "log", "message": 2, "has_cause": true, "scored": false, "listed": true}
+  ],
+  "wrappers": {"t": 0, "TranslatableMarkup": 0, "FormattableMarkup": 0, "formatPlural": 1}
+}

@@ -1,0 +1,184 @@
+"""What JavaScript and Java share: errors are objects made with `new` and thrown."""
+
+from __future__ import annotations
+
+import re
+
+from tree_sitter import Node
+
+from ..model import CALLER, SCREEN, Message
+from ..rules import CallRule, Rules
+from .base import MAX_DEPTH, RAISED, RAISED_UNREAD, Arguments, LanguagePack, State, line_of, mentions, text_of
+
+ERROR_TYPE = re.compile(r"(Error|Exception|Throwable|Failure)$")
+# A catch that says a whole sentence has told somebody, whatever it was handed to.
+SENTENCE = re.compile(r"[\"'`]+\s*[A-Z][^\s]*\s+\S+\s+\S")
+# The name of a translated text, such as `errors.save_failed`, and not the text.
+TEXT_NAME = re.compile(r"[^\s._{]*[._{]\S*")
+# Handing one of these to a call clears a message and tells nobody anything.
+NOTHING = re.compile(r"-?[\d.]+|true|false|null|undefined|''|\"\"|``")
+PARENT_MESSAGE = CallRule(names=frozenset(), goes_to=CALLER, text_only=True)
+
+
+class CurlyPack(LanguagePack):
+    call_type = ""
+    created_type = ""
+    string_types: frozenset[str] = frozenset()
+    identifier_types: frozenset[str] = frozenset({"identifier"})
+
+    def split(self, node: Node) -> tuple[str, str]:
+        """The text before a call's name, and the name."""
+        raise NotImplementedError
+
+    def created_name(self, node: Node) -> str:
+        raise NotImplementedError
+
+    def add_string(self, node: Node, message: Message) -> None:
+        raise NotImplementedError
+
+    def visit(self, node: Node, state: State) -> None:
+        if node.type == self.call_type:
+            self.visit_call(node, state)
+        elif node.type == "throw_statement":
+            self._visit_throw(node, state)
+        elif node.type == self.created_type:
+            self._visit_created(node, state)
+        elif node.type in ("variable_declarator", "assignment_expression", "augmented_assignment_expression"):
+            left = node.child_by_field_name("name") or node.child_by_field_name("left")
+            right = node.child_by_field_name("value") or node.child_by_field_name("right")
+            if left is not None and right is not None:
+                self.visit_assignment(node, left, right, state)
+        elif state.handler is not None and node.start_byte >= state.handler.body_start:
+            if node.type in self.identifier_types:
+                if text_of(node) in state.error_names():
+                    state.note_error_use(text_of(node))
+            elif node.type in self.string_types and SENTENCE.match(text_of(node)[:200]):
+                state.note_error_use()
+
+    def visit_assignment(self, node: Node, left: Node, right: Node, state: State) -> None:
+        if left.type == "identifier":
+            state.note_assignment(text_of(left), text_of(right))
+
+    def visit_call(self, node: Node, state: State) -> None:
+        receiver, name = self.split(node)
+        arguments = self.arguments(node.child_by_field_name("arguments"))
+        rule = state.rules.find_call(receiver, name, arguments)
+        if rule is not None:
+            self.note_told(arguments, rule, state)
+            state.report(node, f"{receiver}.{name}" if receiver else name, rule, arguments, False)
+
+    def note_told(self, arguments: Arguments, rule: CallRule, state: State) -> None:
+        """A catch that shows a text kept elsewhere, such as `alert(messages.failed)`, is not silent."""
+        if state.handler is None or not rule.text_only or rule.goes_to == CALLER:
+            return
+        picked = self.pick(arguments, rule, state.rules)
+        if picked is None:
+            told = bool(arguments.positional) or (rule.goes_to == SCREEN and rule.receiver is not None)
+        else:
+            told = not NOTHING.fullmatch(text_of(picked))
+        if told:
+            state.note_error_use()
+
+    def _visit_throw(self, node: Node, state: State) -> None:
+        state.note_raise()
+        thrown = next((c for c in node.named_children if c.type not in self.comment_types), None)
+        while thrown is not None and thrown.type == "parenthesized_expression" and thrown.named_children:
+            thrown = thrown.named_children[0]
+        if thrown is None:
+            return
+        told = thrown.type in self.string_types or thrown.type == "binary_expression"
+        if not told and thrown.type not in (self.created_type, self.call_type, "ternary_expression"):
+            return
+        if not mentions(text_of(thrown), state.error_names()):
+            state.note_unchained(node)
+        if told:
+            state.report(node, "throw", RAISED, Arguments([thrown], {}, text_of(thrown)), False)
+        elif thrown.type == self.created_type:
+            self._report_created(node, thrown, "throw", state)
+        else:
+            state.report(node, "throw", RAISED_UNREAD, Arguments([], {}, text_of(thrown)), False)
+
+    def _visit_created(self, node: Node, state: State) -> None:
+        """An error made here and thrown or handed on later."""
+        parent = next((n for n in state.around() if n.type != "parenthesized_expression"), None)
+        if parent is None or parent.type == "throw_statement" or not ERROR_TYPE.search(self.created_name(node)):
+            return
+        state.note_raise()
+        # One kept in a variable may be given its cause on a later line.
+        handed_on = parent.type in ("arguments", "argument_list")
+        if handed_on and not mentions(text_of(node), state.error_names()):
+            state.note_unchained(node)
+        self._report_created(node, node, "new", state)
+
+    def _report_created(self, node: Node, created: Node, verb: str, state: State) -> None:
+        name = self.created_name(created)
+        arguments = self.arguments(created.child_by_field_name("arguments"))
+        state.report(node, f"{verb} {name}", state.rules.find_exception(name) or RAISED, arguments, False)
+
+    def report_parent_message(self, node: Node, state: State) -> None:
+        """An error class hands its text to the class it extends."""
+        arguments = self.arguments(node.child_by_field_name("arguments"))
+        if any(self.holds_text(a, state.rules) for a in arguments.positional):
+            state.report(node, "super", PARENT_MESSAGE, arguments, False)
+
+    def arguments(self, listed: Node | None) -> Arguments:
+        children = listed.named_children if listed is not None else ()
+        return Arguments([c for c in children if c.type not in self.comment_types], {}, text_of(listed))
+
+    def holds_text(self, node: Node, rules: Rules, depth: int = 0) -> bool:
+        if depth > MAX_DEPTH:
+            return False
+        if node.type in self.string_types:
+            return True
+        if node.type == "parenthesized_expression":
+            return any(self.holds_text(c, rules, depth + 1) for c in node.named_children)
+        if node.type == "binary_expression" and text_of(node.child_by_field_name("operator")) == "+":
+            sides = (node.child_by_field_name("right"), node.child_by_field_name("left"))
+            return any(side is not None and self.holds_text(side, rules, depth + 1) for side in sides)
+        return node.type == self.call_type and self.split(node)[1] in rules.wrappers
+
+    def pick(self, arguments: Arguments, rule: CallRule, rules: Rules) -> Node | None:
+        """The first argument from the rule's position on that holds text: a code or an error may stand first."""
+        if rule.message is None:
+            return None
+        offered = arguments.positional[rule.message :]
+        return next((a for a in offered if self.holds_text(a, rules)), offered[0] if offered else None)
+
+    def fill_message(self, node: Node, message: Message, rules: Rules, depth: int = 0) -> None:
+        def go(child: Node | None) -> None:
+            if child is not None:
+                self.fill_message(child, message, rules, depth + 1)
+
+        if depth > MAX_DEPTH:
+            message.add_value(text_of(node))
+        elif node.type in self.string_types:
+            self.add_string(node, message)
+        elif node.type == "parenthesized_expression":
+            for child in node.named_children:
+                go(child)
+        elif node.type == "binary_expression" and text_of(node.child_by_field_name("operator")) == "+":
+            go(node.child_by_field_name("left"))
+            go(node.child_by_field_name("right"))
+        elif node.type == self.call_type and self.split(node)[1] in rules.wrappers:
+            self._add_wrapped(node, message, rules, depth)
+        else:
+            message.add_value(text_of(node))
+
+    def _add_wrapped(self, node: Node, message: Message, rules: Rules, depth: int) -> None:
+        given = self.arguments(node.child_by_field_name("arguments")).positional
+        at = rules.wrappers[self.split(node)[1]]
+        at = next((i for i in range(at, len(given)) if self.holds_text(given[i], rules, depth + 1)), None)
+        if at is None:
+            message.add_value(text_of(node))
+            return
+        inner = Message()
+        self.fill_message(given[at], inner, rules, depth + 1)
+        if TEXT_NAME.fullmatch(inner.literal.strip()):
+            message.add_value(text_of(node))
+            return
+        message.text += inner.text
+        message.literal += inner.literal
+        message.values += inner.values + self.telling_values(given[at + 1 :])
+
+    def first_line(self, statements: list[Node]) -> int:
+        return line_of(statements[0]) if statements else 0

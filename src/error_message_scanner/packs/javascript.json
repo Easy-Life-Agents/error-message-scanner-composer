@@ -1,0 +1,16 @@
+{
+  "calls": [
+    {"names": ["error", "warn"], "receiver": "(^|\\.)console$", "goes_to": "console"},
+    {"names": ["log", "info", "debug", "trace", "table", "dir"], "receiver": "(^|\\.)console$", "goes_to": "console", "scored": false},
+    {"names": ["error", "warn", "warning", "fatal", "critical"], "receiver": "((^|[^A-Za-z])([Ll]og|LOG)|[a-z0-9]Log|(?i:(?<!b)logger|(?<!b)logging))(\\(.*\\))?$", "goes_to": "log"},
+    {"names": ["info", "debug", "trace", "verbose", "http", "silly"], "receiver": "((^|[^A-Za-z])([Ll]og|LOG)|[a-z0-9]Log|(?i:(?<!b)logger|(?<!b)logging))(\\(.*\\))?$", "goes_to": "log", "scored": false},
+    {"names": ["send", "json", "end"], "receiver": "^(res|response|reply|ctx)\\b.*(status|code|writeHead)\\(\\s*[45]\\d\\d", "goes_to": "screen", "text_only": true},
+    {"names": ["error", "warn", "warning"], "receiver": "(?i)(toastr?|notif(y|ier|ications?)|snackbar|flash)$", "goes_to": "screen"},
+    {"names": ["add"], "receiver": "(?i)messages?(\\(.*\\))?$", "requires": "type:\\s*['\"](error|warning)", "goes_to": "screen"},
+    {"names": ["setCustomValidity"], "goes_to": "screen", "text_only": true},
+    {"names": ["alert"], "receiver": "^window$", "goes_to": "screen", "in_catch": true},
+    {"names": ["alert", "showError", "setError", "displayError", "showErrorMessage", "setErrorMessage"], "receiver": "", "goes_to": "screen", "text_only": true, "in_catch": true}
+  ],
+  "exceptions": [],
+  "wrappers": {"t": 0, "__": 0, "gettext": 0, "sprintf": 0, "format": 0, "formatPlural": 1}
+}

@@ -1,0 +1,18 @@
+{
+  "calls": [
+    {"names": ["exception"], "receiver": "((^|[^A-Za-z])([Ll]og|LOG)|[a-z0-9]Log|(?i:(?<!b)logger|(?<!b)logging))(\\(.*\\))?$", "goes_to": "log", "has_cause": true, "keyword": "msg"},
+    {"names": ["error", "critical", "fatal", "warning", "warn"], "receiver": "((^|[^A-Za-z])([Ll]og|LOG)|[a-z0-9]Log|(?i:(?<!b)logger|(?<!b)logging))(\\(.*\\))?$", "goes_to": "log", "keyword": "msg"},
+    {"names": ["info", "debug"], "receiver": "((^|[^A-Za-z])([Ll]og|LOG)|[a-z0-9]Log|(?i:(?<!b)logger|(?<!b)logging))(\\(.*\\))?$", "goes_to": "log", "scored": false, "keyword": "msg"},
+    {"names": ["log"], "receiver": "((^|[^A-Za-z])([Ll]og|LOG)|[a-z0-9]Log|(?i:(?<!b)logger|(?<!b)logging))(\\(.*\\))?$", "goes_to": "log", "message": 1, "keyword": "msg", "needs_level": true},
+    {"names": ["error", "warning"], "receiver": "(^|\\.)messages$", "goes_to": "screen", "message": 1},
+    {"names": ["exit"], "receiver": "^sys$", "goes_to": "screen", "text_only": true},
+    {"names": ["abort"], "receiver": "", "goes_to": "screen", "message": 1, "keyword": "description"},
+    {"names": ["print_exc", "print_exception"], "receiver": "^traceback$", "goes_to": "console", "message": null, "has_cause": true, "scored": false},
+    {"names": ["print"], "receiver": "", "goes_to": "console", "scored": false}
+  ],
+  "exceptions": [
+    {"names": ["HTTPException"], "goes_to": "screen", "message": 1, "keyword": "detail"},
+    {"names": ["SystemExit"], "goes_to": "screen", "text_only": true}
+  ],
+  "wrappers": {"_": 0, "gettext": 0, "gettext_lazy": 0, "ugettext": 0, "ugettext_lazy": 0, "dedent": 0}
+}

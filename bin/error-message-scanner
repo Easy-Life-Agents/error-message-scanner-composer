@@ -1,0 +1,82 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * Starts the scanner that comes with this package.
+ *
+ * The scanner is written in Python. This finds a Python that can run it and
+ * hands over the arguments, the output and the exit code as they are.
+ */
+
+declare(strict_types=1);
+
+const OLDEST = '3.11';
+// The package has nothing for a newer one, which works only when the parsers were installed for it.
+const NEWEST = '3.14';
+
+/** Ends with 2, the scanner's own code for a scan that did not happen. */
+function stop(string $message): never
+{
+    fwrite(STDERR, $message . PHP_EOL);
+    exit(2);
+}
+
+/** Runs a command without a shell, so no argument can be taken for a command. */
+function run(array $command, array $streams, ?string &$output = null, ?array $environment = null): int
+{
+    $process = @proc_open($command, $streams, $pipes, null, $environment); // error-scan: ok the caller says which one failed
+    if ($process === false) {
+        return 127;
+    }
+    if (isset($pipes[1])) {
+        $output = trim((string) stream_get_contents($pipes[1]));
+        fclose($pipes[1]);
+    }
+
+    return proc_close($process);
+}
+
+if (!function_exists('proc_open')) {
+    stop('The scanner could not start: PHP is not allowed to run other programs here. Take proc_open out of disable_functions in php.ini for the command line.');
+}
+
+$chosen = getenv('ERROR_MESSAGE_SCANNER_PYTHON');
+$offered = $chosen ? [$chosen] : ['python3', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python'];
+$silent = ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w'];
+$python = null;
+$newer = null;
+$seen = [];
+foreach ($offered as $name) {
+    $version = '';
+    $ask = [$name, '-c', 'import sys; print("%d.%d" % sys.version_info[:2])'];
+    if (run($ask, [1 => ['pipe', 'w'], 2 => $silent], $version) !== 0 || !preg_match('/^\d+\.\d+$/', $version)) {
+        continue;
+    }
+    if (version_compare($version, OLDEST, '<')) {
+        $seen[] = "$name is $version";
+        continue;
+    }
+    if (version_compare($version, NEWEST, '<=')) {
+        $python = $name;
+        break;
+    }
+    $newer ??= $name;
+}
+$python ??= $newer;
+if ($python === null) {
+    stop(sprintf(
+        'The scanner needs Python %s or newer, and %s. Install it, or set ERROR_MESSAGE_SCANNER_PYTHON to its full path.',
+        OLDEST,
+        $seen ? implode(', ', $seen) : 'none of these could be run: ' . implode(', ', $offered)
+    ));
+}
+
+$environment = getenv();
+$environment['PYTHONPATH'] = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'src';
+// -B writes nothing into this package. -P never runs code from the folder being scanned.
+$command = [$python, '-B', '-P', '-m', 'error_message_scanner', ...array_slice($argv, 1)];
+$code = run($command, [STDIN, STDOUT, STDERR], environment: $environment);
+if ($code === 127) {
+    stop("The scanner could not start with $python. Set ERROR_MESSAGE_SCANNER_PYTHON to the full path of another Python.");
+}
+exit($code < 0 ? 2 : $code);

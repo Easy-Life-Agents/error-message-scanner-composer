@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "error-message-scanner"
+version = "0.2.0"
+description = "Finds hidden errors and vague error messages in a code base."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "GPL-2.0-or-later"
+license-files = ["LICENSE"]
+dependencies = [
+    "tree-sitter>=0.25,<0.28",
+    "tree-sitter-python>=0.25,<0.26",
+    "tree-sitter-php>=0.24,<0.27",
+    "tree-sitter-javascript>=0.25,<0.26",
+    "tree-sitter-java>=0.23.5,<0.24",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "pip-audit"]
+
+[project.scripts]
+error-message-scanner = "error_message_scanner.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+error_message_scanner = ["packs/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "S", "BLE", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S603"]
+"tools/*" = ["S404"]
