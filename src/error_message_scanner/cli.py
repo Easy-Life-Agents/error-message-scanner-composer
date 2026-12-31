@@ -228,7 +228,8 @@ def _main(argv: list[str] | None) -> int:
         text = output.as_json(result, new, hidden, options.all_messages)
     else:
         text = output.as_text(
-            result, new, hidden, options.limit, options.where, options.all_messages, colors.wanted(options.color)
+            result, new, hidden, options.limit, options.where, options.all_messages,
+            colors.Paint(colors.wanted(options.color), colors.drawn(), colors.width()),
         )
         if unfinished(result):
             text += "\nNot everything could be checked, so this ends with exit code 2. The lines above say why.\n"

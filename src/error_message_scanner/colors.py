@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
+import unicodedata
 
 from .model import SEVERITIES
 
@@ -25,10 +27,14 @@ STYLES = {
     "high": ((241, 76, 76), 203),
     "medium": ((209, 134, 22), 172),
     "low": ((55, 148, 255), 69),
-    "good": ((137, 209, 133), 114),
     "quiet": ((133, 133, 133), 102),
+    "line": ((90, 90, 90), 240),
 }
+# Bold has the color the terminal gives its text, so it can be read on white as well.
 BOLD = "1"
+# The lines of the report, and what stands for them where these characters cannot be written.
+DRAWN = {"part": "\u2501", "file": "\u2500", "code": "\u2502", "way": "\u2022"}
+PLAIN = {"part": "=", "file": "-", "code": "|", "way": "-"}
 
 # The words of each language, those that steer the program first.
 CURLY_CONTROL = "if else for while do switch case default break continue return try catch finally throw"
@@ -71,6 +77,8 @@ WORDS = {
 
 # The longest line of code that is shown. A longer one is cut and ends with three dots.
 LONGEST = 160
+WIDTH = 100
+LEAST_WIDTH = 60
 # A text whose other end is missing ends with the lines given, or with its own line when it cannot be longer.
 TEXT = (
     r"""(?P<text>\"{3}.*?(?:\"{3}|\Z)|'{3}.*?(?:'{3}|\Z)"""
@@ -111,7 +119,6 @@ MARKUP = _tokens(
 )
 # Their code is markup or a script.
 PAGES = {"HTML", "Twig", "Svelte"}
-REASON = re.compile(r"(?:#|//|\{#|<!--) error-scan: .*")
 
 
 def _exact() -> bool:
@@ -133,11 +140,35 @@ def wanted(choice: str) -> bool:
     return sys.stdout is not None and sys.stdout.isatty()
 
 
+def width() -> int:
+    """How wide the report is: as the terminal, and no wider than is easy to read."""
+    if sys.stdout is None or not sys.stdout.isatty():
+        return WIDTH
+    return max(LEAST_WIDTH, min(WIDTH, shutil.get_terminal_size((WIDTH, 24)).columns))
+
+
+def columns(text: str) -> int:
+    """The place a text takes in a terminal, where a Chinese character takes two columns and an accent none."""
+    wide = sum(unicodedata.east_asian_width(c) in "WF" for c in text)
+    return len(text) + wide - sum(unicodedata.combining(c) > 0 for c in text)
+
+
+def drawn() -> dict[str, str]:
+    """The lines that the output can take. Some encodings, such as that of a file on Windows, have only simple ones."""
+    try:
+        "".join(DRAWN.values()).encode(getattr(sys.stdout, "encoding", None) or "ascii")
+    except (UnicodeEncodeError, LookupError):  # error-scan: ok the simple lines are for this
+        return PLAIN
+    return DRAWN
+
+
 class Paint:
     """Puts a color around a text, or leaves the text alone when there are to be no colors."""
 
-    def __init__(self, on: bool) -> None:
+    def __init__(self, on: bool, signs: dict[str, str] = DRAWN, wide: int = WIDTH) -> None:
         self.on = on
+        self.signs = signs
+        self.width = wide
         exact = on and _exact()
         self.codes = {
             name: "38;2;{};{};{}".format(*color) if exact else f"38;5;{near}" for name, (color, near) in STYLES.items()
@@ -152,10 +183,6 @@ class Paint:
         """The line with a color around the first place where the part stands."""
         before, found, after = line.partition(part) if part else (line, "", "")
         return before + self(style, found) + after
-
-    def reason(self, line: str) -> str:
-        """The line with a color around the comment that it offers."""
-        return REASON.sub(lambda found: self("comment", found.group()), line)
 
     def code(self, language: str, lines: list[str]) -> list[str]:
         """Lines of code that belong together, as a text can go on over several of them."""
