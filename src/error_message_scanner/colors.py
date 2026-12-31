@@ -1,0 +1,197 @@
+"""The colors of the report in a terminal. Code looks as it does in the Dark+ theme of VS Code.
+
+Color is only ever added around a text that is finished and cleaned. Without the color, the report is the same.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+
+from .model import SEVERITIES
+
+# The color itself, and a near one of the 256 colors for a terminal that has no others.
+STYLES = {
+    "control": ((197, 134, 192), 176),
+    "keyword": ((86, 156, 214), 74),
+    "text": ((206, 145, 120), 173),
+    "regex": ((209, 105, 105), 167),
+    "comment": ((106, 153, 85), 65),
+    "number": ((181, 206, 168), 151),
+    "function": ((220, 220, 170), 187),
+    "type": ((78, 201, 176), 79),
+    "variable": ((156, 220, 254), 117),
+    "high": ((241, 76, 76), 203),
+    "medium": ((209, 134, 22), 172),
+    "low": ((55, 148, 255), 69),
+    "good": ((137, 209, 133), 114),
+    "quiet": ((133, 133, 133), 102),
+}
+BOLD = "1"
+
+# The words of each language, those that steer the program first.
+CURLY_CONTROL = "if else for while do switch case default break continue return try catch finally throw"
+SCRIPT = (
+    f"{CURLY_CONTROL} yield await with as import export from",
+    "function new null true false undefined const let var static extends class typeof instanceof this super in of void "
+    "delete async get set debugger",
+)
+WORDS_OF = {
+    "Python": (
+        "if elif else for while break continue return try except finally raise yield await with as import from pass "
+        "assert async match case",
+        "def class lambda and or not is in None True False global nonlocal del self",
+    ),
+    "PHP": (
+        f"{CURLY_CONTROL} elseif foreach goto yield match endif endforeach endfor endwhile endswitch include require "
+        "include_once require_once from",
+        "function fn new null true false const static public private protected final abstract readonly extends "
+        "implements interface trait enum class namespace use echo print void int float bool string array mixed never "
+        "self parent and or xor instanceof as global unset isset empty clone",
+    ),
+    "Java": (
+        f"{CURLY_CONTROL} assert",
+        "new null true false void int long short byte char double float boolean var static public private protected "
+        "final abstract extends implements interface enum record class import package this super instanceof throws "
+        "synchronized native transient volatile",
+    ),
+    "JavaScript": SCRIPT,
+    "TypeScript": (
+        SCRIPT[0],
+        f"{SCRIPT[1]} any unknown never number string boolean object symbol bigint type interface enum namespace "
+        "declare readonly public private protected abstract implements keyof infer is satisfies",
+    ),
+    "Shell": ("if then elif else fi for while until do done case esac in select return break continue", ""),
+}
+WORDS = {
+    name: dict.fromkeys(control.split(), "control") | dict.fromkeys(other.split(), "keyword")
+    for name, (control, other) in WORDS_OF.items()
+}
+
+# The longest line of code that is shown. A longer one is cut and ends with three dots.
+LONGEST = 160
+# A text whose other end is missing ends with the lines given, or with its own line when it cannot be longer.
+TEXT = (
+    r"""(?P<text>\"{3}.*?(?:\"{3}|\Z)|'{3}.*?(?:'{3}|\Z)"""
+    r"""|"(?:[^"\\\n]|\\.)*+"?|'(?:[^'\\\n]|\\.)*+'?|`(?:[^`\\]|\\.)*+`?)"""
+)
+NUMBER = r"(?P<number>\b\d[\w.]*)"
+NAME = r"(?P<name>\$?[^\W\d]\w*)(?P<call>(?=\s?\())?"
+SLASHES = r"(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"
+
+
+def _tokens(*parts: str) -> re.Pattern[str]:
+    return re.compile("|".join(parts), re.DOTALL)
+
+
+CURLY = _tokens(
+    SLASHES,
+    # Between slashes, where a value can start. After a value the slash divides.
+    r"(?P<regex>(?:(?<=[(=,:\[!&|?;{}])|(?<=[(=,:\[!&|?;{}]\s)|(?<=return\s))"
+    r"/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++/[a-z]*)",
+    # The sign in `don't` starts no text.
+    TEXT.replace("|'(?:", r"|(?<![A-Za-z])'(?:"), NUMBER, NAME,
+)
+CODE = {
+    "Python": _tokens(r"(?P<comment>\#[^\n]*)", TEXT, NUMBER, NAME),
+    "PHP": _tokens(r"(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z)|\#(?!\[)[^\n]*)", TEXT, NUMBER, NAME),
+    "Shell": _tokens(
+        r"(?P<comment>(?:(?<=\s)|(?<![\s\S]))\#[^\n]*)", TEXT, r"(?P<variable>\$(?:\{[^}\n]*\}?|\w+|[?!@*\#$-]))",
+        r"(?P<function>(?:(?<=[|&;(]\s)|(?<=\n)|(?<![\s\S]))[^\W\d][\w.-]*(?![\w.=-]))", r"(?P<word>[\w./-]+)",
+    ),
+    "Java": CURLY,
+    "JavaScript": CURLY,
+    "TypeScript": CURLY,
+}
+MARKUP = _tokens(
+    r"(?P<comment><!--.*?(?:-->|\Z)|\{\#.*?(?:\#\}|\Z))", r"(?P<control>\{%-?\s*\w+|\{[\#:/@]\w+)",
+    r"(?P<keyword></?[A-Za-z][\w:.-]*>?)", r"(?P<variable>(?<=\s)[\w:@.-]+(?==))",
+    r"""(?P<text>(?<==)(?:"[^"]*"?|'[^']*'?))""",
+)
+# Their code is markup or a script.
+PAGES = {"HTML", "Twig", "Svelte"}
+REASON = re.compile(r"(?:#|//|\{#|<!--) error-scan: .*")
+
+
+def _exact() -> bool:
+    """Whether the terminal shows every color. Windows Terminal does and does not say so inside Linux."""
+    return os.environ.get("COLORTERM") in ("truecolor", "24bit") or "WT_SESSION" in os.environ
+
+
+def wanted(choice: str) -> bool:
+    """Whether to color the report: always, never, or only where a person reads it in a terminal."""
+    if choice != "auto":
+        return choice == "always"
+    # The log of a build is a file in the end, also when the build has a terminal.
+    if os.environ.get("NO_COLOR") or os.environ.get("CI"):
+        return False
+    # An old console of Windows would show the codes themselves.
+    able = "WT_SESSION" in os.environ if os.name == "nt" else os.environ.get("TERM", "dumb") != "dumb"
+    if not able:
+        return False
+    return sys.stdout is not None and sys.stdout.isatty()
+
+
+class Paint:
+    """Puts a color around a text, or leaves the text alone when there are to be no colors."""
+
+    def __init__(self, on: bool) -> None:
+        self.on = on
+        exact = on and _exact()
+        self.codes = {
+            name: "38;2;{};{};{}".format(*color) if exact else f"38;5;{near}" for name, (color, near) in STYLES.items()
+        }
+        self.codes["bold"] = BOLD
+        self.codes |= {f"bold {severity}": f"{BOLD};{self.codes[severity]}" for severity in SEVERITIES}
+
+    def __call__(self, style: str, text: str) -> str:
+        return f"\x1b[{self.codes[style]}m{text}\x1b[0m" if self.on and text else text
+
+    def part(self, style: str, line: str, part: str) -> str:
+        """The line with a color around the first place where the part stands."""
+        before, found, after = line.partition(part) if part else (line, "", "")
+        return before + self(style, found) + after
+
+    def reason(self, line: str) -> str:
+        """The line with a color around the comment that it offers."""
+        return REASON.sub(lambda found: self("comment", found.group()), line)
+
+    def code(self, language: str, lines: list[str]) -> list[str]:
+        """Lines of code that belong together, as a text can go on over several of them."""
+        if language in PAGES:
+            markup = "\n".join(lines).lstrip().startswith(("<", "{"))
+            tokens, language = (MARKUP, language) if markup else (CURLY, "JavaScript")
+        else:
+            tokens = CODE.get(language)
+        if not self.on or tokens is None:
+            return lines
+        shown, together = [], []
+        for number, line in enumerate(lines, 1):
+            together.append(line)
+            # The end of a text can be in the part that was cut off, so the next line starts afresh.
+            if number == len(lines) or (line.endswith("...") and len(line.lstrip()) >= LONGEST):
+                shown += tokens.sub(lambda found: self._token(language, found), "\n".join(together)).split("\n")
+                together = []
+        return shown
+
+    def _token(self, language: str, found: re.Match[str]) -> str:
+        kind, text = found.lastgroup, found.group()
+        words = WORDS.get(language, {})
+        # PHP reads NULL and null as the same word.
+        word = words.get(text.lower() if language == "PHP" else text)
+        before = found.string[max(0, found.start() - 3) : found.start()]
+        if before.endswith((".", "->", "::")) and before != "...":
+            word = None
+        if kind in ("name", "call", "word", "function"):
+            if kind in ("word", "function"):
+                # A shell calls nearly everything a command.
+                kind = word or kind.replace("word", "")
+            elif word:
+                kind = word
+            elif text[0].isupper() and not text.isupper():
+                kind = "type"
+            else:
+                kind = "function" if kind == "call" else "variable"
+        # Every line has a color of its own, so that none runs on into the rest of the report.
+        return "\n".join(self(kind, line) for line in text.split("\n")) if kind else text

@@ -74,6 +74,7 @@ rules come from [Error messages that can be acted on](https://github.com/Easy-Li
 | Option | What it does |
 |---|---|
 | `--format json` | Output for another program |
+| `--color never` | Leaves out the color that a terminal gets |
 | `--all-messages` | Lists every error message, the good ones too |
 | `--language PHP` | Checks one language, and may be repeated |
 | `--exclude '*/tests'` | Leaves out every folder named `tests`, and may be repeated |

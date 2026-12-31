@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import __version__, baseline, output
+from . import __version__, baseline, colors, output
 from .model import SEVERITIES
 from .scan import BY_NAME, MAX_SCAN_SECONDS, ScanResult, scan
 from .workers import end_with_parent
@@ -55,6 +55,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--format", choices=("text", "json"), default="text",
         help="text is for reading, and json is for another program (text)",
+    )
+    parser.add_argument(
+        "--color", choices=("auto", "always", "never"), default="auto",
+        help="color the text: auto does so in a terminal and not in a file or in the log of a build (auto)",
     )
     parser.add_argument("--where", action="store_true",
         help="also list every place that reports an error, and who gets the message",
@@ -223,7 +227,9 @@ def _main(argv: list[str] | None) -> int:
     if options.format == "json":
         text = output.as_json(result, new, hidden, options.all_messages)
     else:
-        text = output.as_text(result, new, hidden, options.limit, options.where, options.all_messages)
+        text = output.as_text(
+            result, new, hidden, options.limit, options.where, options.all_messages, colors.wanted(options.color)
+        )
         if unfinished(result):
             text += "\nNot everything could be checked, so this ends with exit code 2. The lines above say why.\n"
     if not _write(text) or unfinished(result):

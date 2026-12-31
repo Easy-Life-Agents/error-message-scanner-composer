@@ -8,6 +8,7 @@ import textwrap
 from collections import Counter
 from dataclasses import asdict
 
+from .colors import LONGEST, Paint
 from .model import CALLER, CONSOLE, GOOD, LOG, NOT_JUDGED, PROBLEM, SCREEN, SEVERITIES, Finding, MessageEntry
 from .scan import PLATFORM_LANGUAGE, UNKNOWN, ScanResult
 from .words import EXAMPLE, LEVELS, RULES, join
@@ -26,6 +27,7 @@ PLACES = {
     CONSOLE: "whoever looks at the console",
 }
 STATUSES = {GOOD: "good", PROBLEM: "with a problem", NOT_JUDGED: "could not be judged"}
+STATUS_STYLES = {GOOD: "good", PROBLEM: "medium", NOT_JUDGED: "quiet"}
 # Lines of code shown for one problem.
 MAX_LINES = 6
 MAX_PATHS = 10
@@ -36,7 +38,7 @@ VALUES = "    Each { } stands for a value that your code puts in."
 CLOSING = re.compile(r"[)}\]]")
 
 
-def clean(text: str, limit: int = 160) -> str:
+def clean(text: str, limit: int = LONGEST) -> str:
     """One printable line. Scanned code must not send control codes to a terminal."""
     line = " ".join(text.split())
     line = "".join(c if c.isprintable() else "?" for c in line)
@@ -45,16 +47,19 @@ def clean(text: str, limit: int = 160) -> str:
 
 
 def as_text(
-    result: ScanResult, findings: list[Finding], known: int, limit: int, where: bool, all_messages: bool = False
+    result: ScanResult, findings: list[Finding], known: int, limit: int, where: bool, all_messages: bool = False,
+    color: bool = False,
 ) -> str:
     """One part for each language, the one with the most files first, then what is true of the whole scan."""
+    paint = Paint(color)
+    unchecked, not_fully = (paint("bold medium", words) for words in ("NOT CHECKED:", "NOT FULLY CHECKED:"))
     lines: list[str] = []
     for language, files in result.languages.most_common():
         mine = [f for f in findings if f.language == language]
-        lines += [language, "=" * len(language), ""]
-        lines += _finding_list(mine, limit)
+        lines += [paint("bold", language), paint("quiet", "=" * len(language)), ""]
+        lines += _finding_list(mine, limit, paint)
         if where:
-            lines.append("Every place that reports an error, and who gets the message:")
+            lines.append(paint("bold", "Every place that reports an error, and who gets the message:"))
             lines += [
                 f"    {clean(p.path)}, line {p.line}: {clean(p.call, 80)}, for {PLACES[p.goes_to]}"
                 for p in result.places
@@ -62,17 +67,19 @@ def as_text(
             ]
             lines.append("")
         if all_messages:
-            lines += _message_list([m for m in result.messages if m.language == language])
-        lines += _language_totals(result, language, files, mine, known)
+            lines += _message_list([m for m in result.messages if m.language == language], paint)
+        lines += _language_totals(result, language, files, mine, known, paint)
 
     if len(result.languages) > 1:
-        lines.append(f"All languages: {_files(sum(result.languages.values()))} checked. {_problems(findings, known)}")
+        files = _files(sum(result.languages.values()))
+        lines.append(f"{paint('bold', 'All languages:')} {files} checked. {_problems(findings, known)}")
     if not result.languages:
         lines.append("No code was checked.")
     if findings:
-        lines += [*([""] if lines[-1] else []), "What the words mean:"]
+        lines += [*([""] if lines[-1] else []), paint("bold", "What the words mean:")]
         lines += [
-            line for severity, (word, meaning) in LEVELS.items() if any(f.severity == severity for f in findings)
+            paint.part(f"bold {severity}", line, word)
+            for severity, (word, meaning) in LEVELS.items() if any(f.severity == severity for f in findings)
             for line in _wrapped(f"{word} (called {severity} in the options): {meaning}.")
         ]
         lines.append("")
@@ -80,7 +87,7 @@ def as_text(
         lines.append(f"Not shown: {_count(known, 'older problem')} that the baseline already has.")
     if result.partly_read:
         lines.append(
-            f"NOT FULLY CHECKED: {_files(len(result.partly_read))} with code this scanner could not understand. It may "
+            f"{not_fully} {_files(len(result.partly_read))} with code this scanner could not understand. It may "
             "have missed something there:"
         )
         lines += _some(result.partly_read)
@@ -92,11 +99,11 @@ def as_text(
         )
     if result.links:
         lines.append(
-            f"NOT CHECKED: {_count(len(result.links), 'link')} to a file or folder somewhere else. To check one, scan "
+            f"{unchecked} {_count(len(result.links), 'link')} to a file or folder somewhere else. To check one, scan "
             "the real file or folder:"
         )
         lines += _some(result.links)
-    lines += [f"NOT CHECKED: {clean(problem)}" for problem in result.problems]
+    lines += [f"{unchecked} {clean(problem)}" for problem in result.problems]
     lines += [
         f"Not checked: {_files(n, name)}, because --language asks for something else."
         for name, n in result.left_out.most_common()
@@ -105,30 +112,30 @@ def as_text(
     return "\n".join(lines) + "\n"
 
 
-def _finding_list(findings: list[Finding], limit: int) -> list[str]:
+def _finding_list(findings: list[Finding], limit: int, paint: Paint) -> list[str]:
     lines: list[str] = []
     findings = sorted(findings, key=lambda f: (-SEVERITIES.index(f.severity), f.path, f.line))
     for finding in findings[:limit] if limit else findings:
         title, _ = RULES[finding.rule]
-        lines.append(
-            f"{clean(finding.path)}, line {finding.line}   {LEVELS[finding.severity][0]}   {title} ({finding.rule})"
-        )
-        lines += ["", *_code(finding), "", *_problem(finding)]
+        place = paint("bold", f"{clean(finding.path)}, line {finding.line}")
+        level = paint(f"bold {finding.severity}", LEVELS[finding.severity][0])
+        lines.append(f"{place}   {level}   {title} {paint('quiet', f'({finding.rule})')}")
+        lines += ["", *_code(finding, paint), "", *_problem(finding, paint)]
         if finding.written_line:
             lines.append(f"    The message is written in {clean(finding.written_path)}, line {finding.written_line}.")
         if finding.goes_to and finding.rule != "raw-error-on-screen":
             lines.append(f"    Who gets it: {PLACES[finding.goes_to]}.")
-        lines += ["", *_fix(finding)]
+        lines += ["", *_fix(finding, paint)]
         better = finding.suggested_message
         if ("{" in better and better in finding.suggestion) or (finding.rule in GIVES_TEXT and "{" in finding.problem):
-            lines.append(VALUES)
+            lines.append(paint("quiet", VALUES))
         lines.append("")
     if limit and len(findings) > limit:
         lines += [f"{len(findings) - limit} more not shown. Use --limit 0 to see all of them.", ""]
     return lines
 
 
-def _code(finding: Finding) -> list[str]:
+def _code(finding: Finding, paint: Paint) -> list[str]:
     """The code of a finding with its line numbers, set in as it is in the file."""
     first, *rest = finding.source.expandtabs(4).split("\n")
     # The first line comes without the space before it, so the others are moved by what they have in common.
@@ -138,12 +145,14 @@ def _code(finding: Finding) -> list[str]:
         move = max(0, move - 4)
     shown = [first, *(line[move:] if line.strip() else "" for line in rest)][:MAX_LINES]
     width = len(str(finding.line + len(shown) - 1))
-    lines = []
-    for number, line in enumerate(shown, finding.line):
-        space = " " * min(len(line) - len(line.lstrip()), 40)
-        lines.append(f"    {number:>{width}} | {space}{clean(line)}".rstrip())
+    code = [" " * min(len(line) - len(line.lstrip()), 40) + clean(line) if line.strip() else "" for line in shown]
+    lines = [
+        paint("quiet", f"    {number:>{width}} |") + (f" {line}" if line else "")
+        for number, line in enumerate(paint.code(finding.language, code), finding.line)
+    ]
     if len(rest) >= MAX_LINES:
-        lines.append(f"    {'':>{width}} | ... and {_count(len(rest) + 1 - MAX_LINES, 'more line')}")
+        more = _count(len(rest) + 1 - MAX_LINES, "more line")
+        lines.append(paint("quiet", f"    {'':>{width}} |") + f" ... and {more}")
     return lines
 
 
@@ -164,38 +173,48 @@ def _wrapped(text: str, start: str = "    ") -> list[str]:
     return [(" " * len(start) if number else start) + clean(line, 900) for number, line in enumerate(lines)]
 
 
-def _problem(finding: Finding) -> list[str]:
+def _problem(finding: Finding, paint: Paint) -> list[str]:
     message, quote, lacks = finding.problem.rpartition('". It does not say ')
     if not quote:
         return _wrapped(finding.problem)
-    return [f"    {clean(message, 300)}\".", *_wrapped(f"It does not say {lacks}")]
+    message = f"{clean(message, 300)}\""
+    shown = paint.part("text", message, message[message.index('"'):])
+    return [f"    {shown}.", *_wrapped(f"It does not say {lacks}")]
 
 
-def _fix(finding: Finding) -> list[str]:
+def _fix(finding: Finding, paint: Paint) -> list[str]:
     better = finding.suggested_message
+
+    def heading(words: str) -> str:
+        return "    " + paint("good", words)
+
     if better and finding.suggestion == better:
-        return ["    To fix it, write a message such as this one:", f"      {clean(better, 700)}"]
+        shown = paint("text", clean(better, 700))
+        return [heading("To fix it, write a message such as this one:"), f"      {shown}"]
     ways = finding.suggestion.split("\n")
     if finding.rule == "raw-error-on-screen" and (better or len(ways) > 1):
-        shown = [f"      - {clean(way, 700)}" for way in ways]
-        return ["    To fix it, do both of these:" if len(ways) > 1 else "    To fix it:", *shown]
+        shown = [paint.part("text", f"      - {clean(way, 700)}", clean(better, 700)) for way in ways]
+        return [heading("To fix it, do both of these:" if len(ways) > 1 else "To fix it:"), *shown]
     if len(ways) > 1:
-        lines = ["    To fix it, do one of these:"]
+        lines = [heading("To fix it, do one of these:")]
         for way in ways:
             # A message and an example of code stay on one line, for the same reason, and so that they can be copied.
             whole = (better and better in way) or "for example: new " in way
-            lines += [f"      - {clean(way, 700)}"] if whole else _wrapped(way, "      - ")
+            if whole:
+                lines.append(paint.part("text", f"      - {clean(way, 700)}", clean(better, 700)))
+            else:
+                lines += [paint.reason(line) for line in _wrapped(way, "      - ")]
         return lines
-    lines = ["    To fix it:", *_wrapped(finding.suggestion, "      ")]
+    lines = [heading("To fix it:"), *_wrapped(finding.suggestion, "      ")]
     if finding.rule in ("no-message", "vague-message", "weak-message", "raw-error-on-screen"):
-        lines += ["    An example of a good message:", f"      {EXAMPLE}"]
+        lines += [heading("An example of a good message:"), f"      {paint('text', EXAMPLE)}"]
     return lines
 
 
 def _language_totals(
-    result: ScanResult, language: str, files: int, findings: list[Finding], known: int
+    result: ScanResult, language: str, files: int, findings: list[Finding], known: int, paint: Paint
 ) -> list[str]:
-    lines = [f"{language}: {_files(files)} checked"]
+    lines = [paint("bold", f"{language}: {_files(files)} checked")]
     platforms = _platforms(result, language)
     if platforms:
         lines.append(f"    Platform rules used: {', '.join(platforms)}")
@@ -237,15 +256,19 @@ def _not_read(language: str, count: int) -> str:
     return f"Not checked: {_files(count, language)}. This scanner does not read {language} yet."
 
 
-def _message_list(messages: list[MessageEntry]) -> list[str]:
-    lines = ["Every error message:"]
+def _message_list(messages: list[MessageEntry], paint: Paint) -> list[str]:
+    lines = [paint("bold", "Every error message:")]
     path = None
     for message in messages:
         if message.path != path:
             path = message.path
-            lines.append(f"  {clean(path)}")
-        text = f'"{clean(message.text)}"' if message.text else f"({message.reason or 'no text'})"
-        lines.append(f"    line {message.line}, {STATUSES[message.status]}: {clean(message.call, 80)}  {text}")
+            lines.append(f"  {paint('bold', clean(path))}")
+        if message.text:
+            text = paint("text", f'"{clean(message.text)}"')
+        else:
+            text = f"({message.reason or 'no text'})"
+        status = paint(STATUS_STYLES[message.status], STATUSES[message.status])
+        lines.append(f"    line {message.line}, {status}: {clean(message.call, 80)}  {text}")
     return [*lines, ""] if messages else []
 
 
