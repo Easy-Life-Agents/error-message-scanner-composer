@@ -3,7 +3,7 @@
     "description": "Finds hidden errors and vague error messages in PHP, Twig, JavaScript, TypeScript, Svelte, HTML, Python, Java and shell code.",
     "type": "drupal-library",
     "license": "GPL-2.0-or-later",
-    "keywords": ["error messages", "exceptions", "static analysis", "code quality", "drupal", "twig", "dev"],
+    "keywords": ["error messages", "error handling", "exceptions", "logging", "debugging", "static analysis", "code quality", "linter", "drupal", "php", "twig", "javascript", "typescript", "python", "java", "dev"],
     "homepage": "https://github.com/Easy-Life-Agents/error-message-scanner",
     "support": {
         "issues": "https://github.com/Easy-Life-Agents/error-message-scanner/issues",

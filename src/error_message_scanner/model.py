@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import cached_property
+from typing import TYPE_CHECKING
+
+from .linked import Links
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+    from .languages.follow import Held, Names
 
 LOG = "log"
 SCREEN = "screen"
@@ -65,6 +73,11 @@ class Message:
 class Function:
     name: str
     parameters: list[str]
+    # Where a caller puts each one, for those that have a place of their own.
+    positions: dict[str, int | None] = field(default_factory=dict)
+    # How many it has, where two functions of one name are told apart by that.
+    arity: int | None = None
+    node_id: int | None = None
 
     def __post_init__(self) -> None:
         self.name = self.name[:MAX_NAME]
@@ -123,6 +136,20 @@ class Report:
     # An error message, even when its text cannot be judged. False for notices and debug lines.
     listed: bool = True
     level: str | None = None
+    # The tests that led here, nearest first.
+    conditions: list[str] = field(default_factory=list)
+    # Where the text is written, when that is not here. An empty path is this file.
+    written: tuple[str, int] | None = None
+    # Why its text is not judged here, when more is known than that it is not in the call.
+    reason: str | None = None
+    # True for a call to a function that passes its text on, which is a report of its own already.
+    passes: bool = False
+    # True for one more text that the same call can report.
+    again: bool = False
+    # The class of the error as the code names it, with what stands before it.
+    made_by: str = ""
+    # True when a comment beside the text gives a reason for it.
+    accepted: bool = False
 
 
 @dataclass
@@ -158,6 +185,9 @@ class MessageEntry:
     reason: str | None = None
     score: int | None = None
     missing: list[str] = field(default_factory=list)
+    # Where the text is written, when that is not on this line.
+    written_path: str = ""
+    written_line: int | None = None
     findings: list[str] = field(default_factory=list)
     fingerprint: str = ""
 
@@ -175,6 +205,12 @@ class FileFacts:
     full: bool = False
     # What a language pack works out once for a node, by the node's id.
     known: dict[int, object] = field(default_factory=dict)
+    links: Links = field(default_factory=Links)
+    # The names given a value here, the reports held by one, and the members listed as messages themselves.
+    names: Names | None = None
+    root: Node | None = None
+    held: list[Held] = field(default_factory=list)
+    judged: set[tuple[str, str]] = field(default_factory=set)
 
     def has_room(self, size: int) -> bool:
         """Counts one more record. Nested code repeats the text inside it, so a small file can ask for gigabytes."""
@@ -198,4 +234,9 @@ class Finding:
     score: int | None = None
     missing: list[str] = field(default_factory=list)
     language: str = ""
+    # A better message as a whole, or empty when the code does not tell enough to write one.
+    suggested_message: str = ""
+    # Where the text of the message is written, when that is not on this line.
+    written_path: str = ""
+    written_line: int | None = None
     fingerprint: str = ""

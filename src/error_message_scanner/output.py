@@ -79,6 +79,8 @@ def _finding_list(findings: list[Finding], limit: int) -> list[str]:
     for finding in findings[:limit] if limit else findings:
         lines.append(f"{clean(finding.path)}:{finding.line}  {finding.severity}  {finding.rule}")
         lines.append(f"    {clean(finding.problem, 300)}")
+        if finding.written_line:
+            lines.append(f"    Its text is written in {clean(finding.written_path)}:{finding.written_line}")
         if finding.goes_to:
             lines.append(f"    Goes to: {PLACES[finding.goes_to]}")
         lines.append(f"    Try: {clean(finding.suggestion, 300)}")

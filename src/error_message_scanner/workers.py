@@ -28,8 +28,12 @@ except ImportError:  # error-scan: ok only Unix has it, and the memory limit is 
     resource = None
 
 TOGETHER = 16
-# Shared by all the workers. A real file near the size limit takes about 200 MB.
+# Shared by all the workers, on top of what each one starts with.
 MAX_MEMORY = 4_000_000_000
+# A real file near the size limit takes about 200 MB, so with many workers each still gets this much.
+LEAST_MEMORY = 500_000_000
+# The system cannot wait for longer than some 24 days in one go.
+LONGEST_WAIT = 86_400
 # Answers waiting for an earlier one, in bytes. Past this the workers wait too.
 MAX_WAITING = 50_000_000
 TOO_SLOW = "too slow"
@@ -80,6 +84,15 @@ def _limit(kind: int, most: int) -> None:
     resource.setrlimit(kind, (most if hard == resource.RLIM_INFINITY else min(most, hard), hard))
 
 
+def _in_use() -> int:
+    """The memory this process has already, which for a copy of a large program is a lot."""
+    try:
+        with open("/proc/self/statm", "rb") as opened:
+            return int(opened.read().split()[0]) * resource.getpagesize()
+    except (OSError, ValueError, IndexError):  # error-scan: ok without /proc the limit is only a little lower
+        return 0
+
+
 def end_with_parent(sign: int) -> bool:
     """Asks Linux to send this process `sign` when the one that started it ends, however that happens."""
     if sys.platform != "linux":
@@ -121,12 +134,12 @@ def _work(pipe: Connection, others: list[Connection], do: Callable, seconds: flo
     if resource is not None:
         _limit(resource.RLIMIT_CORE, 0)
         if sys.platform == "linux":
-            _limit(resource.RLIMIT_AS, memory)
+            _limit(resource.RLIMIT_AS, _in_use() + memory)
     pipe.send(None)
     while True:
         try:
             jobs = pipe.recv()
-        except EOFError:  # error-scan: ok the scan has ended, and this process ends with it
+        except (EOFError, MemoryError):  # error-scan: ok the scan has ended, or it names the file lost here
             return
         for job in jobs:
             if timed:
@@ -136,14 +149,16 @@ def _work(pipe: Connection, others: list[Connection], do: Callable, seconds: flo
                 signal.setitimer(signal.ITIMER_PROF, 0)
             try:
                 pipe.send(done)
-            except OSError:  # error-scan: ok the scan has ended, and nobody is left to tell
+            except (OSError, MemoryError):  # error-scan: ok the scan has ended, or it names the file lost here
                 return
 
 
 def _context() -> Any:
     # A copy of this process starts at once, and is only safe to make while nothing else runs in it.
-    copies = sys.platform == "linux" and threading.active_count() == 1
-    return multiprocessing.get_context("fork" if copies else None)
+    if sys.platform != "linux":
+        return multiprocessing.get_context()
+    # Before Python 3.14 the usual way here is a copy as well, so the other one is asked for by name.
+    return multiprocessing.get_context("fork" if threading.active_count() == 1 else "forkserver")
 
 
 def _unpack(size: int, answer: Any) -> Any:
@@ -181,7 +196,7 @@ def run(
     def start() -> bool:
         mine, theirs = context.Pipe()
         others = [mine, *(w.pipe for w in workers)] if copies else []
-        memory = MAX_MEMORY // max(1, min(count, len(jobs)))
+        memory = max(LEAST_MEMORY, MAX_MEMORY // max(1, min(count, len(jobs))))
         process = context.Process(target=_work, args=(theirs, others, do, seconds, memory), daemon=True)
         try:
             process.start()
@@ -230,7 +245,7 @@ def run(
                 while works and len(workers) < min(count, len(waiting)) and start():
                     pass
                 if workers:
-                    for pipe in wait(heard(), left):
+                    for pipe in wait(heard(), None if left is None else min(left, LONGEST_WAIT)):
                         worker = next(w for w in workers if w.pipe is pipe)
                         try:
                             answer = pipe.recv_bytes()

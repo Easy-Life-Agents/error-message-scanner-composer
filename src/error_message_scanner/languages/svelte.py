@@ -82,6 +82,7 @@ class Component(Template):
             text.append(MARK)
             length += 1
             place = look = end
+        self.facts.partly_read |= broken >= MAX_BROKEN
         text.append(source[place:])
         return "".join(text)
 

@@ -22,12 +22,26 @@ class BaselineError(Exception):
 
 
 def _linked_folder(path: Path, scanned: Path) -> Path | None:
-    """A folder on the way from the scanned folder to `path` that is a link, and so may lead anywhere."""
-    file, top = Path(os.path.abspath(path)), Path(os.path.abspath(scanned))
-    if not file.is_relative_to(top):
-        return None
-    inside = list(file.relative_to(top).parents)[:-1]
-    return next((folder for folder in reversed(inside) if (top / folder).is_symlink()), None)
+    """A link on the way to `path` that came with the code scanned, and so may lead anywhere.
+
+    That is one in the folder scanned, or anywhere in the repository it is a part of.
+    """
+    top = scanned.resolve()
+    # Some people keep the settings in their home folder in Git, and the links there are their own.
+    home = os.path.realpath(os.path.expanduser("~"))
+    for folder in (top, *top.parents):
+        if str(folder) == home:
+            break
+        if (folder / ".git").exists():
+            top = folder
+            break
+    # Not tidied up first: `out/..` is somewhere else when `out` is a link.
+    folder = Path(path.anchor or os.getcwd())
+    for part in path.parts[1 if path.anchor else 0 : -1]:
+        folder /= part
+        if folder.is_symlink() and (folder.parent.resolve() / part).is_relative_to(top):
+            return folder.parent.resolve().relative_to(top) / part
+    return None
 
 
 def write(path: Path, findings: list[Finding], scanned: Path | None = None) -> None:
@@ -43,7 +57,7 @@ def write(path: Path, findings: list[Finding], scanned: Path | None = None) -> N
         raise BaselineError(f"{shown} is a link, so nothing was written. Give the path of the file itself.")
     if scanned is not None and (linked := _linked_folder(path, scanned)):
         raise BaselineError(
-            f"{clean(str(linked))} in the scanned folder is a link, so nothing was written. "
+            f"{clean(str(linked))} in the scanned code is a link, so nothing was written. "
             "Give the path of the real folder."
         )
     if len(text) > MAX_BYTES:

@@ -6,7 +6,10 @@ import json
 import re
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from .linked import Known
 
 
 class ArgumentsAfter(Protocol):
@@ -27,7 +30,8 @@ class CallRule:
     `placeholders` counts names such as `%value` in the text as values.
     `in_catch` is for calls that show any kind of message, so it counts only where
     an error was caught. `name_is_enough` is for checks on a value, where the
-    value's name alone says what is wrong.
+    value's name alone says what is wrong. `exact` is for a call whose text is at
+    that position and nowhere else.
     """
 
     names: frozenset[str]
@@ -45,6 +49,7 @@ class CallRule:
     placeholders: bool = False
     in_catch: bool = False
     name_is_enough: bool = False
+    exact: bool = False
 
     def matches(self, receiver: str, name: str, arguments: ArgumentsAfter) -> bool:
         if name not in self.names:
@@ -62,6 +67,9 @@ class Rules:
     exceptions: list[CallRule] = field(default_factory=list)
     # Calls that return their text, with the position of that text.
     wrappers: dict[str, int] = field(default_factory=dict)
+    # What the first pass found in the other files, and the path of the one being read.
+    known: Known | None = None
+    path: str = ""
 
     def find_call(self, receiver: str, name: str, arguments: ArgumentsAfter) -> CallRule | None:
         return next((r for r in self.calls if r.matches(receiver, name, arguments)), None)

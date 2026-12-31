@@ -5,9 +5,9 @@ import re
 import tree_sitter_java
 from tree_sitter import Node
 
-from ..model import Function, Handler, Message
+from ..model import MAX_NAME, Function, Handler, Message
 from ..rules import Rules
-from .base import CONSTRAINT, Above, Arguments, State, line_of, receiver_of, text_of
+from .base import CONSTRAINT, Above, Arguments, State, class_name, line_of, receiver_of, text_of
 from .curly import TEXT_NAME, CurlyPack
 
 BROAD = {"Exception", "Throwable"}
@@ -26,8 +26,17 @@ class JavaPack(CurlyPack):
     name = "Java"
     extensions = (".java",)
     rule_pack = "java"
-    class_types = frozenset({"class_declaration"})
+    class_types = frozenset({"class_declaration", "enum_declaration", "interface_declaration", "record_declaration"})
     function_types = frozenset({"method_declaration", "constructor_declaration"})
+    scope_types = function_types | {"lambda_expression"}
+    noted_types = class_types | {
+        "variable_declarator", "assignment_expression", "enhanced_for_statement", "catch_formal_parameter",
+        "resource", "update_expression", "import_declaration", "package_declaration",
+        "instanceof_expression", "type_pattern", "record_pattern_component",
+    }
+    nameless_types = frozenset({"class_body"})
+    finds_by = "package"
+    bare_is_member = True
     handler_type = "catch_clause"
     comment_types = frozenset({"line_comment", "block_comment"})
     call_type = "method_invocation"
@@ -42,6 +51,87 @@ class JavaPack(CurlyPack):
         names = [c.child_by_field_name("name") for c in (listed.named_children if listed else ())]
         name = "" if node.type == "constructor_declaration" else text_of(node.child_by_field_name("name"))
         return Function(name, [text_of(n) for n in names if n is not None])
+
+    def parameters(self, node: Node) -> tuple[list[str], dict[str, int | None], int | None]:
+        listed = node.child_by_field_name("parameters")
+        given = [c for c in (listed.named_children if listed else ()) if c.type not in self.comment_types]
+        if listed is not None and listed.type == "identifier":
+            given = [listed]
+        names, positions = [], {}
+        for place, child in enumerate(given):
+            name = text_of(child.child_by_field_name("name") if child.type == "formal_parameter" else child)
+            if child.type == "spread_parameter":
+                name = text_of(child.named_children[-1].child_by_field_name("name"))
+            else:
+                positions[name] = place
+            names.append(name)
+        return names, positions, len(given)
+
+    def class_around(self, above: Above | None) -> str:
+        """The nearest class with a name: one made on the spot can use what is in it."""
+        for node in above.nodes() if above is not None and not class_name(above) else ():
+            if node.type in self.class_types:
+                return text_of(node.child_by_field_name("name"))
+        return class_name(above)
+
+    def note(self, node: Node, state: State) -> None:
+        kind, above = node.type, state.above
+        name = text_of(node.child_by_field_name("name"))
+        if kind in self.class_types:
+            parent = node.child_by_field_name("superclass")
+            parents = [text_of(parent.named_children[0]).split("<", 1)[0]] if parent is not None else []
+            state.class_found(name, parents)
+        elif kind == "package_declaration":
+            state.facts.links.module = text_of(node.named_children[-1])[:MAX_NAME]
+        elif kind == "import_declaration":
+            module, _, last = text_of(node.named_children[0]).rpartition(".")
+            state.imported(last, module, last)
+        elif kind == "variable_declarator":
+            value = node.child_by_field_name("value")
+            field = above.node.type in ("field_declaration", "constant_declaration")
+            if field and above.owner is not None and above.owner.type in self.nameless_types:
+                self._note_local(name, node, value, above.owner, state)
+            elif field:
+                state.member_set(name, node, value if value is not None else node.child_by_field_name("name"))
+            elif above.above is not None:
+                self._note_local(name, node, value, above.above.node, state)
+        elif kind in ("instanceof_expression", "type_pattern", "record_pattern_component"):
+            named = node.child_by_field_name("name") if kind == "instanceof_expression" else node.named_children[-1]
+            if named is not None and named.type == "identifier":
+                state.name_set(text_of(named), node, None, home=above.scope or above.node)
+        elif kind == "enhanced_for_statement":
+            state.name_set(name, node, None, home=node)
+        elif kind == "catch_formal_parameter":
+            state.name_set(name, node, None, home=above.node)
+        elif kind == "resource":
+            state.name_set(name, node, None, home=above.above.node if above.above is not None else above.node)
+        elif kind == "assignment_expression":
+            left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+            replaced = text_of(node.child_by_field_name("operator")) == "="
+            self.note_changed(node, left, right if replaced else None, state)
+
+    def is_nothing(self, node: Node) -> bool:
+        # The name of a field stands for a value it does not have yet.
+        return super().is_nothing(node) or (
+            node.type == "identifier" and node.parent is not None and node.parent.type == "variable_declarator"
+            and node.parent.child_by_field_name("name") == node
+        )
+
+    def choices(self, node: Node, rules: Rules) -> tuple[list[Node], list[str]] | None:
+        if node.type == "cast_expression":
+            return [node.child_by_field_name("value")], []
+        if self._is_formatted(node) and node.child_by_field_name("object") is not None:
+            given = self.arguments(node.child_by_field_name("arguments"))
+            return [node.child_by_field_name("object")], self.telling_values(given.positional)
+        return super().choices(node, rules)
+
+    def reference(self, node: Node) -> tuple[str, str] | None:
+        if node.type == "identifier":
+            return "", text_of(node)
+        owner = node.child_by_field_name("object") if node.type == "field_access" else None
+        if owner is None or owner.type not in ("identifier", "this"):
+            return None
+        return text_of(owner), text_of(node.child_by_field_name("field"))
 
     def read_handler(self, node: Node) -> Handler:
         body = node.child_by_field_name("body")
@@ -107,8 +197,8 @@ class JavaPack(CurlyPack):
     def split(self, node: Node) -> tuple[str, str]:
         return receiver_of(node.child_by_field_name("object")), text_of(node.child_by_field_name("name"))
 
-    def created_name(self, node: Node) -> str:
-        return text_of(node.child_by_field_name("type")).split("<", 1)[0].rsplit(".", 1)[-1]
+    def created_type_of(self, node: Node) -> str:
+        return text_of(node.child_by_field_name("type")).split("<", 1)[0]
 
     def add_string(self, node: Node, message: Message) -> None:
         for child in node.named_children:

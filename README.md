@@ -1,10 +1,32 @@
 # Error Message Scanner for Composer
 
-Finds errors that are hidden and error messages that are too vague to debug, in PHP, Twig, JavaScript, TypeScript,
-Svelte, HTML, Python, Java and shell code. It knows Drupal's own calls. It only reads the code. It never runs it, changes it or sends it anywhere.
+Finds errors that are hidden and error messages that are too vague to debug, in any folder of code.
+
+"Save failed" tells you very little. "Could not save invoice 412: the database is locked. Try again in a minute."
+tells you what was being done, to what, why it failed and what to do next. This program reads code and shows where the
+first kind is, and where an error is caught and never reported at all.
+
+It only reads the code. It never runs it, changes it or sends it anywhere.
 
     composer require --dev easy-life-agents/error-message-scanner
     vendor/bin/error-message-scanner web/modules/custom
+
+## Languages
+
+| Language | Also knows |
+|---|---|
+| PHP | PSR-3 loggers, `trigger_error`, Drupal |
+| Twig | Translated text, error boxes, `ignore missing` |
+| JavaScript | `console`, `alert`, promises, Express, page text set in a `catch` |
+| TypeScript | All that JavaScript has |
+| Svelte | Scripts, error boxes, `{:catch}` blocks |
+| HTML | Error boxes and scripts |
+| Python | `logging`, FastAPI, Django messages |
+| Java | SLF4J, Log4j, Spring, Android |
+| Shell | `die` and similar, `exit` with no message, `2>/dev/null` |
+
+The list stays open. C#, C++, C and Objective-C come next. [The full list](https://github.com/Easy-Life-Agents/error-message-scanner#languages) says what follows, and how to
+ask for a language or add one. Code in a language that is not read yet is counted and named, never passed over.
 
 ## What it needs
 
@@ -19,20 +41,59 @@ Everything else comes with the package. If Python is not on the path, or is not 
 On a Drupal site it goes into `libraries/error-message-scanner`. In any other project it goes into `vendor`. The command
 above works in both.
 
+## What it finds
+
+    src/Invoices.php:42  high  silent-catch
+        Every kind of error is caught here and nothing is reported.
+        Try: Log it with its cause, pass it on, or add a comment: error-scan: ok <reason>
+
+| Rule | What it means |
+|---|---|
+| `silent-catch` | An error is caught and nothing is reported. |
+| `lost-cause` | A new error is raised and the one that caused it is dropped. |
+| `suppressed-error` | An error is switched off, as with `@` in PHP. |
+| `no-message` | A general error is raised with no message. |
+| `vague-message`, `weak-message` | The message leaves out what was being done, which item, the cause or what to do next. |
+| `raw-error-on-screen` | The text of a caught error is shown to a person as it is. |
+
+A text kept in a variable, a constant or a parameter is followed to where it is written, also in another file. The
+rules come from [Error messages that can be acted on](https://github.com/Easy-Life-Agents/error-message-scanner/blob/main/STANDARD.md), a draft that is open for discussion.
+
+## Options
+
+| Option | What it does |
+|---|---|
+| `--format json` | Output for another program |
+| `--all-messages` | Lists every error message, the good ones too |
+| `--language PHP` | Checks one language, and may be repeated |
+| `--exclude '*/tests'` | Leaves out every folder named `tests`, and may be repeated |
+| `--write-baseline errors.json` | Records the findings of today |
+| `--baseline errors.json` | Shows only what is new since then |
+| `--fail-on high` | Exit code 1 from this severity up |
+| `--time-limit 600` | Stops after ten minutes |
+
+Exit code 0 means no findings, 1 means there are findings, and 2 means the scan is not complete.
+
+## In a build
+
+    "scripts": {
+        "check-errors": "error-message-scanner src --baseline errors.json"
+    }
+
+`composer check-errors` then fails only for findings that are new.
+
 ## From PHP
 
     $folder = \Composer\InstalledVersions::getInstallPath('easy-life-agents/error-message-scanner');
     $command = [PHP_BINARY, $folder . '/bin/error-message-scanner', $path, '--format', 'json'];
 
-Exit code 0 means no findings, 1 means there are findings, and 2 means the scan is not complete.
-
 The JSON holds pieces of the code that was scanned. Escape every value before you show it on a page, and give the
-process a time limit.
+process a time limit. Its keys are in [the documentation](https://github.com/Easy-Life-Agents/error-message-scanner#the-json-report).
 
 ## More
 
-The rules, the options and the source are at https://github.com/Easy-Life-Agents/error-message-scanner. Please report
-problems there. This repository is filled from it, so a change made here is lost with the next version.
+The source and the full documentation are at https://github.com/Easy-Life-Agents/error-message-scanner. Please report problems there. This repository is filled from it, so a
+change made here is lost with the next version.
 
 ## Licence
 

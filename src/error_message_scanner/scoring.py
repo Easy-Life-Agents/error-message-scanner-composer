@@ -1,4 +1,4 @@
-"""Judges a message on four points and suggests a better one."""
+"""Judges a message on four points."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ ACTION = "what was being done"
 ITEM = "which item"
 CAUSE = "the cause"
 NEXT = "what to do next"
+POINTS = (ACTION, ITEM, CAUSE, NEXT)
 
 # Words that say an error happened and nothing about which one.
 EMPTY_WORDS = frozenset(
@@ -45,13 +46,16 @@ PRIVATE = re.compile(
     r"e?mail|phone|address|birth|dob|account|routing|card|balance|salary|user_?name",
     re.IGNORECASE,
 )
+# The same for words that are also a part of others, such as `pin` in `mapping` and `tax` in `syntax`.
+PRIVATE_WORDS = frozenset(
+    "bic cvc cvv dsn encrypted encryption health iban insurance licence license medical national otp passport patient "
+    "pin reset signature signed signing swift tax visa webhook".split()
+)
 PLUMBING = re.compile(
     r"^\$?(self|cls|this|request|response|form|form_?state|db|conn(ection)?|cursor|args|kwargs|logger|"
     r"context|ctx|req|res|next|event|evt|props|state|resolve|reject|model|config|settings|options|callback|container)$",
     re.IGNORECASE,
 )
-GOOD_ITEM = re.compile(r"(id|name|path|file|url|slug|number|type|title|code)$", re.IGNORECASE)
-NO_ACTION = {"__init__", "__construct", "main", "__call__", "__invoke", "run", "execute", "handle", ""}
 
 
 def can_judge(report: Report) -> bool:
@@ -61,7 +65,7 @@ def can_judge(report: Report) -> bool:
     return bool(report.message.literal.strip()) or _only_the_error(report)
 
 
-def _error_names(report: Report) -> set[str]:
+def error_names(report: Report) -> set[str]:
     if report.handler is None:
         return set()
     return set().union(*(h.error_names for h in report.handler.chain()))
@@ -69,58 +73,36 @@ def _error_names(report: Report) -> set[str]:
 
 def _only_the_error(report: Report) -> bool:
     values = report.message.values
-    return bool(values) and all(mentions(v, _error_names(report)) for v in values)
+    return bool(values) and all(mentions(v, error_names(report)) for v in values)
 
 
-def missing_points(report: Report) -> list[str]:
-    message = report.message
-    literal = message.literal[:MAX_JUDGED]
+def missing_from(literal: str, has_item: bool, has_cause: bool) -> list[str]:
+    """What a text lacks. `literal` holds its words, without the values put into it."""
+    literal = literal[:MAX_JUDGED]
     words = re.findall(r"[^\W\d_]{2,}", literal.lower())
     missing = []
     telling = {word for word in words if word not in EMPTY_WORDS}
     if not telling:
         missing.append(ACTION)
-    names = _error_names(report)
-    if not any(not mentions(v, names) for v in message.values) and not NAMED_ITEM.search(literal):
+    if not has_item and not NAMED_ITEM.search(literal):
         missing.append(ITEM)
-    # A person's message may leave the cause to a log line beside it.
-    logged = report.goes_to == SCREEN and report.handler is not None and report.handler.is_logged
-    if not (report.has_cause or logged or REASON.search(literal) or len(telling) >= FULL_DESCRIPTION):
+    if not (has_cause or REASON.search(literal) or len(telling) >= FULL_DESCRIPTION):
         missing.append(CAUSE)
     if not STEP.search(literal):
         missing.append(NEXT)
     return missing
 
 
+def missing_points(report: Report) -> list[str]:
+    names = error_names(report)
+    has_item = any(not mentions(v, names) for v in report.message.values)
+    # A person's message may leave the cause to a log line beside it.
+    logged = report.goes_to == SCREEN and report.handler is not None and report.handler.is_logged
+    return missing_from(report.message.literal, has_item, report.has_cause or logged)
+
+
 def shows_raw_error(report: Report) -> bool:
     if report.goes_to != SCREEN or report.message is None:
         return False
-    names = _error_names(report)
+    names = error_names(report)
     return any(mentions(v, names) for v in report.message.values)
-
-
-def _action(report: Report) -> str:
-    name = report.function.name if report.function else ""
-    if name in NO_ACTION:
-        return "[what was being done]"
-    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).replace("_", " ")
-    return " ".join(spaced.lower().split()) or "[what was being done]"
-
-
-def _item(report: Report) -> str:
-    offered = [
-        p for p in (report.function.parameters if report.function else ())
-        if not PRIVATE.search(p) and not PLUMBING.match(p)
-    ]
-    best = next((p for p in offered if GOOD_ITEM.search(p)), offered[0] if offered else None)
-    return "{" + best + "}" if best else "[which item]"
-
-
-def suggest(report: Report) -> str:
-    """A pattern to fill in. Square brackets mark what the code cannot tell."""
-    start = f"Could not {_action(report)} {_item(report)}"
-    if report.goes_to == SCREEN:
-        return f"{start}. [what to do next] -- and put the cause in the log."
-    names = sorted(report.handler.error_names) if report.handler else []
-    cause = "{" + names[0] + "}" if names else "[the cause]"
-    return f"{start}: {cause}. [what to do next]"

@@ -202,6 +202,7 @@ class Template:
                 until = closing.start() if closing else len(self.source)
                 keep(self.source[place:until])
                 place = until
+        self.facts.partly_read |= broken >= MAX_BROKEN
         keep(self.source[place:])
         return "".join(text)
 
@@ -240,7 +241,9 @@ class Template:
             may_be_tag = broken < MAX_BROKEN and (follows == "/" or follows.isalpha())
             tag = TAG.match(self.flat, tag_at) if may_be_tag else None
             if tag is None:
-                broken += may_be_tag
+                # `</>` is one that browsers pass over.
+                broken += may_be_tag and not self.flat.startswith("</>", tag_at)
+                self.facts.partly_read |= broken >= MAX_BROKEN
                 self._add_text("<")
                 place = tag_at + 1
                 continue
@@ -464,6 +467,9 @@ class Template:
         self.facts.handlers += found.handlers
         self.facts.accepted |= found.accepted
         self.facts.partly_read |= found.partly_read
+        if self.stand is None:
+            # A script with Twig in it has names that only this program made up.
+            self.facts.links = found.links
 
     def _restore_report(self, report: Report) -> bool:
         """Puts the Twig back. False when there is no room left for it: one long piece can stand in many reports."""
