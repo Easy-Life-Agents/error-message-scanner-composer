@@ -11,7 +11,7 @@ from itertools import groupby
 
 from .colors import LONGEST, Paint, columns
 from .model import CALLER, CONSOLE, GOOD, LOG, NOT_JUDGED, PROBLEM, SCREEN, SEVERITIES, Finding, MessageEntry
-from .scan import PLATFORM_LANGUAGE, UNKNOWN, Place, ScanResult
+from .scan import PLATFORM_LANGUAGE, UNKNOWN, ScanResult
 from .words import EXAMPLE, LEVELS, RULES, join
 
 # Raised when a key changes its name or meaning, so a program reading this can tell.
@@ -37,6 +37,12 @@ GIVES_TEXT = {"vague-message", "weak-message"}
 NEEDS_WORDS = {"no-message", "raw-error-on-screen", *GIVES_TEXT}
 VALUES = "    Each { } stands for a value that your code puts in."
 CLOSING = re.compile(r"[)}\]]")
+# After these words of a way to fix it comes something to copy.
+TO_COPY = re.compile(r"^Show this instead: |, for example: | here: ")
+UNUSED = (
+    "NOTE: A name given with --exclude starts from the folder that is scanned, as in tests or src/old. It has to match "
+    "the whole name, and * stands for anything."
+)
 
 
 def clean(text: str, limit: int = LONGEST) -> str:
@@ -48,12 +54,11 @@ def clean(text: str, limit: int = LONGEST) -> str:
 
 
 def as_text(
-    result: ScanResult, findings: list[Finding], known: int, limit: int, where: bool, all_messages: bool = False,
+    result: ScanResult, findings: list[Finding], known: int, limit: int, all_messages: bool = False,
     paint: Paint | None = None,
 ) -> str:
     """One part for each language, the one with the most files first, then what is true of the whole scan."""
     paint = paint or Paint(False)
-    unchecked, not_fully = (paint("bold", words) for words in ("NOT CHECKED:", "NOT FULLY CHECKED:"))
     # What a baseline holds back is not in any of the numbers.
     what = "new problem" if known else "problem"
     lines: list[str] = []
@@ -61,13 +66,11 @@ def as_text(
         mine = [f for f in findings if f.language == language]
         lines += [_bar(paint, "part", language, _count(len(mine), what)), ""]
         lines += _finding_list(mine, limit, what, paint)
-        if where:
-            lines += _place_list([p for p in result.places if p.language == language], paint)
         if all_messages:
             lines += _message_list([m for m in result.messages if m.language == language], paint)
         lines += _language_totals(result, language, files, mine, known, paint)
 
-    whole = _whole_scan(result, findings, known, unchecked, not_fully, paint)
+    whole = _whole_scan(result, findings, known, paint)
     if whole and result.languages:
         whole = [_bar(paint, "part", "The whole scan"), "", *whole]
     return "\n".join([*lines, *whole]).rstrip("\n") + "\n"
@@ -83,12 +86,18 @@ def _bar(paint: Paint, kind: str, name: str, right: str = "") -> str:
 
 
 def _whole_scan(
-    result: ScanResult, findings: list[Finding], known: int, unchecked: str, not_fully: str, paint: Paint
+    result: ScanResult, findings: list[Finding], known: int, paint: Paint
 ) -> list[str]:
+    def labelled(text: str) -> list[str]:
+        first, *rest = wrapped(text, paint.width, "")
+        label = text.partition(":")[0] + ":"
+        return [paint.part("bold", first, label), *rest]
+
     lines: list[str] = []
     if len(result.languages) > 1:
         files = _files(sum(result.languages.values()))
-        lines += [f"{paint('bold', 'All languages:')} {files} checked. {_problems(findings, known)}", ""]
+        total = wrapped(f"All languages: {files} checked. {_problems(findings, known)}", paint.width, "")
+        lines += [paint.part("bold", total[0], "All languages:"), *total[1:], ""]
     if not result.languages:
         lines.append("No code was checked.")
     if findings:
@@ -96,36 +105,54 @@ def _whole_scan(
         lines += [
             paint.part(f"bold {severity}", line, word)
             for severity, (word, meaning) in LEVELS.items() if any(f.severity == severity for f in findings)
-            for line in _wrapped(f"{word} (called {severity} in the options): {meaning}.", paint.width)
+            for line in wrapped(f"{word} (called {severity} in the options): {meaning}.", paint.width)
         ]
         lines.append("")
     if known:
         lines.append(f"Not shown: {_count(known, 'older problem')} that the baseline already has.")
     if result.partly_read:
-        lines.append(
-            f"{not_fully} {_files(len(result.partly_read))} with code this scanner could not understand. It may "
+        lines += labelled(
+            f"NOT FULLY CHECKED: {_files(len(result.partly_read))} with code this scanner could not understand. It may "
             "have missed something there:"
         )
         lines += _some(result.partly_read)
-    if result.skipped_folders:
-        lines.append(
-            f"Not checked: {_count(len(result.skipped_folders), 'folder')}. The scanner leaves out hidden folders, "
-            "code of others such as vendor and node_modules, and what you name with --exclude. To see which, use "
-            "--format json."
-        )
+    lines += _left_out(result, paint.width)
     if result.links:
-        lines.append(
-            f"{unchecked} {_count(len(result.links), 'link')} to a file or folder somewhere else. To check one, scan "
+        lines += labelled(
+            f"NOT CHECKED: {_count(len(result.links), 'link')} to a file or folder somewhere else. To check one, scan "
             "the real file or folder:"
         )
         lines += _some(result.links)
-    lines += [f"{unchecked} {clean(problem)}" for problem in result.problems]
-    lines += [
-        f"Not checked: {_files(n, name)}, because --language asks for something else."
-        for name, n in result.left_out.most_common()
-    ]
-    lines += [_not_read(name, count) for name, count in result.unchecked.most_common()]
+    # Those have the name of a file in them.
+    lines += [f"{paint('bold', 'NOT CHECKED:')} {clean(problem)}" for problem in result.problems]
+    for name, count in result.left_out.most_common():
+        why = f"Not checked: {_files(count, name)}, because --language asks for something else."
+        lines += wrapped(why, paint.width, "")
+    for name, count in result.unchecked.most_common():
+        lines += wrapped(_not_read(name, count), paint.width, "")
     return lines
+
+
+def _left_out(result: ScanResult, width: int) -> list[str]:
+    """What was passed over on purpose, and what of --exclude did nothing."""
+    lines = []
+    if result.usual_folders:
+        lines += wrapped(
+            f"Not checked: {_count(result.usual_folders, 'folder')}. The scanner leaves out hidden folders and code of "
+            "others, such as vendor and node_modules. To see which, use --format json.", width, "",
+        )
+    if asked := [_count(result.excluded[what], what) for what in ("folder", "file") if result.excluded[what]]:
+        lines += wrapped(
+            f"Not checked: {join(asked, 'and')} that you left out with --exclude. To see which, use --format json.",
+            width, "",
+        )
+    return lines + unused(result, width)
+
+
+def unused(result: ScanResult, width: int) -> list[str]:
+    """What was given with --exclude and did nothing. The words given stay on one line."""
+    lines = [f"NOTE: --exclude {clean(pattern, 80)} left nothing out." for pattern in result.unused_exclude]
+    return lines + wrapped(UNUSED, width, "") if lines else []
 
 
 def _finding_list(findings: list[Finding], limit: int, what: str, paint: Paint) -> list[str]:
@@ -150,12 +177,14 @@ def _finding_list(findings: list[Finding], limit: int, what: str, paint: Paint) 
 def _finding(finding: Finding, paint: Paint) -> list[str]:
     title, _ = RULES[finding.rule]
     level = paint(f"bold {finding.severity}", LEVELS[finding.severity][0])
-    lines = [f"  {level}  {paint('bold', title)}  {paint('quiet', f'line {finding.line}, {finding.rule}')}"]
+    where = f"line {finding.line}, {finding.rule}"
+    fits = len(f"  {LEVELS[finding.severity][0]}  {title}  {where}") <= paint.width
+    lines = [f"  {level}  {paint('bold', title)}" + ("  " if fits else "\n  ") + paint("quiet", where)]
     lines += ["", *_code(finding, paint), "", *_problem(finding, paint.width)]
     if finding.written_line:
         lines.append(f"    The message is written in {clean(finding.written_path)}, line {finding.written_line}.")
-    if finding.goes_to and finding.rule != "raw-error-on-screen":
-        lines.append(f"    Who gets it: {PLACES[finding.goes_to]}.")
+    who = PLACES[finding.goes_to] if finding.goes_to else "nobody, as far as this scanner can see"
+    lines += wrapped(f"Who gets it: {who}.", paint.width)
     lines += ["", *_fix(finding, paint)]
     better = finding.suggested_message
     if ("{" in better and better in finding.suggestion) or (finding.rule in GIVES_TEXT and "{" in finding.problem):
@@ -190,7 +219,7 @@ def _some(paths: list[str]) -> list[str]:
     return [f"      - {clean(path)}" for path in paths[:MAX_PATHS]] + more
 
 
-def _wrapped(text: str, width: int, start: str = "    ") -> list[str]:
+def wrapped(text: str, width: int, start: str = "    ") -> list[str]:
     """Lines short enough to read, with those after the first set in as far as it is.
 
     Only for the words of this scanner. A text of the scanned code could be cut so that a part of it looks like a line
@@ -205,8 +234,8 @@ def _wrapped(text: str, width: int, start: str = "    ") -> list[str]:
 def _problem(finding: Finding, width: int) -> list[str]:
     message, quote, lacks = finding.problem.rpartition('". It does not say ')
     if not quote:
-        return _wrapped(finding.problem, width)
-    return [f"    {clean(message, 300)}\".", *_wrapped(f"It does not say {lacks}", width)]
+        return wrapped(finding.problem, width)
+    return [f"    {clean(message, 300)}\".", *wrapped(f"It does not say {lacks}", width)]
 
 
 def _fix(finding: Finding, paint: Paint) -> list[str]:
@@ -218,18 +247,16 @@ def _fix(finding: Finding, paint: Paint) -> list[str]:
     both = finding.rule == "raw-error-on-screen"
     lines = [f"    How to fix it{'' if len(ways) == 1 else ', do both of these' if both else ', one of these'}:"]
     for way in ways:
-        # A message and an example of code stay on one line, for the same reason, and so that they can be copied.
-        if (better and better in way) or "for example: new " in way:
-            lines.append(f"{dot}{clean(way, 700)}")
-            continue
-        # The comment is there to be copied, so it is not cut either.
-        words, here, comment = way.partition(" here: ")
-        lines += _wrapped(words + here.rstrip(), paint.width, dot)
-        if comment:
-            fits = len(lines[-1]) + 1 + len(comment) <= paint.width
-            lines += [f"{lines.pop()} {paint('comment', comment)}" if fits else f"        {paint('comment', comment)}"]
+        # A message, a comment or an example of code stays on one line, for the same reason and to be copied.
+        found = TO_COPY.search(way)
+        words, whole = (way[: found.end()], clean(way[found.end() :], 700)) if found else (way, "")
+        lines += wrapped(words, paint.width, dot)
+        if whole:
+            fits = columns(lines[-1]) + 1 + columns(whole) <= paint.width
+            shown = paint("comment", whole) if found.group() == " here: " else whole
+            lines.append(f"{lines.pop()} {shown}" if fits else f"        {shown}")
     if len(ways) == 1 and not better and finding.rule in NEEDS_WORDS:
-        lines.append(f"        For example: {EXAMPLE}")
+        lines += wrapped(f"For example: {EXAMPLE}", paint.width, "        ")
     return lines
 
 
@@ -244,7 +271,9 @@ def _language_totals(
     lines.append(f"    {_problems(findings, known)}")
     lines.append(f"    Errors are caught in {_count(result.handlers[language], 'place')}.")
     lines.append(f"    Errors are reported in {_count(places.total(), 'place')}{':' if places else '.'}")
-    lines += [f"        {places[key]:,} for {words}" for key, words in PLACES.items() if places[key]]
+    for key, words in PLACES.items():
+        if places[key]:
+            lines += wrapped(f"{places[key]:,} for {words}", paint.width, "        ")
     counts = result.statuses[language]
     lines.append(f"    {_count(counts.total(), 'error message')}{':' if counts.total() else '.'}")
     lines += [f"        {counts[key]:,} {words}" for key, words in STATUSES.items() if counts[key]]
@@ -278,23 +307,16 @@ def _not_read(language: str, count: int) -> str:
     return f"Not checked: {_files(count, language)}. This scanner does not read {language} yet."
 
 
-# In both lists a word stands before the path. A file can be called "No problems found." or as a line of the report.
-def _place_list(places: list[Place], paint: Paint) -> list[str]:
-    lines = [_bar(paint, "file", "Every place that reports an error, and who gets the message"), ""]
-    for path, here in groupby(places, key=lambda place: place.path):
-        lines.append(f"  In {paint('bold', clean(path))}:")
-        lines += [f"    line {place.line}: {clean(place.call, 80)}, for {PLACES[place.goes_to]}" for place in here]
-        lines.append("")
-    return [*lines, ""] if places else []
-
-
+# A word stands before the path, as a file can be called "No problems found." or as a line of the report.
 def _message_list(messages: list[MessageEntry], paint: Paint) -> list[str]:
     lines = [_bar(paint, "file", "Every error message"), ""]
     for path, here in groupby(messages, key=lambda message: message.path):
         lines.append(f"  In {paint('bold', clean(path))}:")
         for message in here:
             text = f'"{clean(message.text)}"' if message.text else f"({message.reason or 'no text'})"
-            lines.append(f"    line {message.line}, {STATUSES[message.status]}: {clean(message.call, 80)}  {text}")
+            who = PLACES[message.goes_to].partition(",")[0]
+            call = clean(message.call, 80)
+            lines.append(f"    line {message.line}, {STATUSES[message.status]}, for {who}: {call}  {text}")
         lines.append("")
     return [*lines, ""] if messages else []
 
@@ -338,6 +360,13 @@ def as_json(result: ScanResult, findings: list[Finding], known: int, all_message
             "not_checked": dict(result.unchecked),
             "partly_read": result.partly_read,
             "folders_left_out": result.skipped_folders,
+            "excluded": {
+                "folders": result.excluded_names["folder"],
+                "files": result.excluded_names["file"],
+                # Those there was no room for.
+                "not_named": result.excluded.total() - sum(map(len, result.excluded_names.values())),
+                "not_used": result.unused_exclude,
+            },
             "links_not_followed": result.links,
             "problems": result.problems,
         },

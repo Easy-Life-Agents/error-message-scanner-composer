@@ -6,7 +6,7 @@ import hashlib
 from collections import Counter
 
 from .languages.follow import GIVEN_BY_CALLER, JUDGED_THERE, TWO_PLACES, WRITTEN_BY_CLASS
-from .model import GOOD, NOT_JUDGED, PROBLEM, FileFacts, Finding, Function, Handler, MessageEntry, Report
+from .model import CALLER, GOOD, NOT_JUDGED, PROBLEM, FileFacts, Finding, Function, Handler, MessageEntry, Report
 from .scoring import POINTS, can_judge, missing_points, shows_raw_error
 from .suggested import better_message, message_for_catch
 from .words import left_out, lost_cause, shown_to_a_person, silent_catch, switched_off
@@ -73,7 +73,7 @@ def find(path: str, facts: FileFacts, language: str = "") -> tuple[list[Finding]
                     "lost-cause",
                     # Python only drops the cause when told to with `from None`.
                     "medium" if language == "Python" else "high",
-                    line, source, handler.function, problem, suggestion=suggestion,
+                    line, source, handler.function, problem, suggestion=suggestion, goes_to=CALLER,
                 )
 
     for hidden in facts.suppressions:
@@ -96,6 +96,9 @@ def find(path: str, facts: FileFacts, language: str = "") -> tuple[list[Finding]
 
         finding, reason, score, missing = _judge(report, judged, generic, language)
         lost = dropped.get((report.line, report.source))
+        if lost is not None:
+            # Some errors are shown to a person by the framework that catches them.
+            lost.goes_to = report.goes_to
         if lost is not None and can_judge(report):
             lost.suggested_message = finding.suggested_message if finding else better_message(report, language)
         if finding is not None and written_line and report.message:

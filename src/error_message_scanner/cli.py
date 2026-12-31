@@ -60,9 +60,8 @@ def _parser() -> argparse.ArgumentParser:
         "--color", choices=("auto", "always", "never"), default="auto",
         help="color the text: auto does so in a terminal and not in a file or in the log of a build (auto)",
     )
-    parser.add_argument("--where", action="store_true",
-        help="also list every place that reports an error, and who gets the message",
-   )
+    # The report says so without being asked. A build that still gives this option goes on working.
+    parser.add_argument("--where", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--all-messages", action="store_true", help="also list every error message, good ones too")
     parser.add_argument(
         "--language", type=_language, action="append", metavar="NAME",
@@ -192,6 +191,9 @@ def _main(argv: list[str] | None) -> int:
         print(wrong, file=sys.stderr)
         return 2
 
+    if options.where:
+        print("--where is no longer needed: the report always says who gets a message.", file=sys.stderr)
+
     def unfinished(result: ScanResult) -> bool:
         return bool(result.problems or result.nothing_read or (result.partly_read and not options.allow_partial))
 
@@ -213,6 +215,8 @@ def _main(argv: list[str] | None) -> int:
             for path in result.partly_read:
                 shown = output.clean(path)
                 print(f"NOT FULLY CHECKED: {shown} has code this scanner could not understand.", file=sys.stderr)
+            for line in output.unused(result, colors.WIDTH):
+                print(line, file=sys.stderr)
             if result.nothing_read:
                 print(
                     "No code was checked: none of it is in a language this scanner reads and was asked for.",
@@ -228,11 +232,12 @@ def _main(argv: list[str] | None) -> int:
         text = output.as_json(result, new, hidden, options.all_messages)
     else:
         text = output.as_text(
-            result, new, hidden, options.limit, options.where, options.all_messages,
+            result, new, hidden, options.limit, options.all_messages,
             colors.Paint(colors.wanted(options.color), colors.drawn(), colors.width()),
         )
         if unfinished(result):
-            text += "\nNot everything could be checked, so this ends with exit code 2. The lines above say why.\n"
+            why = "Not everything could be checked, so this ends with exit code 2. The lines above say why."
+            text += "\n" + "\n".join(output.wrapped(why, colors.width(), "")) + "\n"
     if not _write(text) or unfinished(result):
         return 2
     if options.fail_on == "never":
