@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import textwrap
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from itertools import groupby
 
 from .colors import LONGEST, Paint, columns
+from .find import MANY_CALLS, Answer, Found
+from .linked import Step
 from .model import CALLER, CONSOLE, GOOD, LOG, NOT_JUDGED, PROBLEM, SCREEN, SEVERITIES, Finding, MessageEntry
 from .scan import PLATFORM_LANGUAGE, UNKNOWN, ScanResult
 from .words import EXAMPLE, LEVELS, RULES, join
@@ -28,9 +31,18 @@ PLACES = {
     CONSOLE: "whoever looks at the console",
 }
 STATUSES = {GOOD: "good", PROBLEM: "with a problem", NOT_JUDGED: "could not be judged"}
+# What a search found, and how it fits what was looked for.
+KINDS = {
+    "message": "An error message",
+    "text": "A text that is not reported as an error here",
+    "problem": "An error is handled here",
+    "place": "This line reports no error",
+}
+FITS = {"exact": ", the same text", "part": " that fits", "place": ""}
 # Lines of code shown for one problem.
 MAX_LINES = 6
 MAX_PATHS = 10
+KEPT_INSIDE = {"old_fingerprint", "leads_to", "hits"}
 # The rules whose words repeat a text of the code.
 GIVES_TEXT = {"vague-message", "weak-message"}
 # Those that a good message is an answer to.
@@ -88,18 +100,13 @@ def _bar(paint: Paint, kind: str, name: str, right: str = "") -> str:
 def _whole_scan(
     result: ScanResult, findings: list[Finding], known: int, paint: Paint
 ) -> list[str]:
-    def labelled(text: str) -> list[str]:
-        first, *rest = wrapped(text, paint.width, "")
-        label = text.partition(":")[0] + ":"
-        return [paint.part("bold", first, label), *rest]
-
     lines: list[str] = []
     if len(result.languages) > 1:
         files = _files(sum(result.languages.values()))
         total = wrapped(f"All languages: {files} checked. {_problems(findings, known)}", paint.width, "")
         lines += [paint.part("bold", total[0], "All languages:"), *total[1:], ""]
     if not result.languages:
-        lines.append("No code was checked.")
+        lines.append("No code was checked." if not result.unchanged else "No file that this scanner reads has changed.")
     if findings:
         lines.append(paint("bold", "What the words mean:"))
         lines += [
@@ -110,17 +117,28 @@ def _whole_scan(
         lines.append("")
     if known:
         lines.append(f"Not shown: {_count(known, 'older problem')} that the baseline already has.")
+    lines += _not_checked(result, paint)
+    return lines
+
+
+def _labelled(text: str, paint: Paint) -> list[str]:
+    first, *rest = wrapped(text, paint.width, "")
+    return [paint.part("bold", first, text.partition(":")[0] + ":"), *rest]
+
+
+def _not_checked(result: ScanResult, paint: Paint) -> list[str]:
+    lines = [line for note in _notes(result) for line in wrapped(note, paint.width, "")]
     if result.partly_read:
-        lines += labelled(
+        lines += _labelled(
             f"NOT FULLY CHECKED: {_files(len(result.partly_read))} with code this scanner could not understand. It may "
-            "have missed something there:"
+            "have missed something there:", paint,
         )
         lines += _some(result.partly_read)
     lines += _left_out(result, paint.width)
     if result.links:
-        lines += labelled(
+        lines += _labelled(
             f"NOT CHECKED: {_count(len(result.links), 'link')} to a file or folder somewhere else. To check one, scan "
-            "the real file or folder:"
+            "the real file or folder:", paint,
         )
         lines += _some(result.links)
     # Those have the name of a file in them.
@@ -185,6 +203,7 @@ def _finding(finding: Finding, paint: Paint) -> list[str]:
         lines.append(f"    The message is written in {clean(finding.written_path)}, line {finding.written_line}.")
     who = PLACES[finding.goes_to] if finding.goes_to else "nobody, as far as this scanner can see"
     lines += wrapped(f"Who gets it: {who}.", paint.width)
+    lines += _way(finding.passed_through, finding.other_ends, paint)
     lines += ["", *_fix(finding, paint)]
     better = finding.suggested_message
     if ("{" in better and better in finding.suggestion) or (finding.rule in GIVES_TEXT and "{" in finding.problem):
@@ -192,7 +211,231 @@ def _finding(finding: Finding, paint: Paint) -> list[str]:
     return lines
 
 
-def _code(finding: Finding, paint: Paint) -> list[str]:
+def _way(steps: list[Step], others: int, paint: Paint) -> list[str]:
+    """The places a message passes through. Each line begins with a sign, as a path can be called anything."""
+    if not steps:
+        return []
+    shown = [*steps[: MAX_PATHS - 1], None, steps[-1]] if len(steps) > MAX_PATHS else steps
+    lines = ["", "    How it gets there:"]
+    for step in shown:
+        if step is None:
+            lines.append(f"      ... {_count(len(steps) - MAX_PATHS, 'step')} not shown, see --format json")
+            continue
+        code = f": {clean(step.source)}" if step.source else ""
+        lines.append(f"      {paint.signs['way']} {clean(step.path)}, line {step.line}{code}")
+    if others:
+        lines += wrapped(f"It also ends up in {_count(others, 'other place')}.", paint.width)
+    return lines
+
+
+def _notes(result: ScanResult) -> list[str]:
+    """What the options that were given left out or could not do."""
+    notes = []
+    if result.changed_since:
+        notes.append(
+            f"NOTE: Only files that changed since {clean(result.changed_since, 80)} are in this report. "
+            f"{_files(result.unchanged)} did not change."
+        )
+    if result.more_rounds:
+        notes.append(
+            "NOTE: Messages were followed into other files only as often as --rounds says, and there is more to find. "
+            "Leave --rounds out to go on to the end."
+        )
+    if result.not_kept:
+        notes.append(
+            f"NOTE: What was found in {_files(result.not_kept)} could not be kept with --cache: "
+            f"{clean(result.why_not_kept, 200)}. The report is complete, and the next scan takes longer."
+        )
+    return notes
+
+
+def _short_notes(result: ScanResult) -> list[str]:
+    """What a person has to know of a short report, which goes where the errors of a program go."""
+    lines = _not_checked(result, Paint(False))
+    if result.nothing_read:
+        lines.append("No code was checked.")
+    return lines
+
+
+def as_short(
+    result: ScanResult, findings: list[Finding], known: int, limit: int, folder: str
+) -> tuple[str, list[str]]:
+    """One line for each problem, the worst first, and what else there is to say."""
+    shown: list[Finding] = []
+    for language, _ in result.languages.most_common():
+        mine = [f for f in findings if f.language == language]
+        mine.sort(key=lambda f: (-SEVERITIES.index(f.severity), f.path, f.line))
+        shown += mine[:limit] if limit else mine
+    lines = []
+    for one in shown:
+        title, _ = RULES[one.rule]
+        where = f"{_opened(folder, one.path)}:{one.line}"
+        text = f'{LEVELS[one.severity][0]}: {title}: {clean(one.source, 100)} ({one.rule})'
+        lines.append(f"{where}: {text}\n")
+    notes = [_problems(findings, known)]
+    if len(shown) < len(findings):
+        notes.append(f"{len(findings) - len(shown):,} more not shown. Use --limit 0 to see all of them.")
+    return "".join(lines), notes + _short_notes(result)
+
+
+def found_as_short(answer: Answer) -> tuple[str, list[str]]:
+    """One line for each place, and what else there is to say."""
+    lines = []
+    for one in answer.found:
+        about = one.about
+        inside = f", in {clean(about.function)}" if about.function else ""
+        end = about.passed_through[-1] if about.passed_through else None
+        goes = f", goes on to {_opened(one.folder, end.path)}:{end.line}" if end else ""
+        where = f"{_opened(one.folder, about.path)}:{about.line}"
+        lines.append(f"{where}: {_what(one)}: {clean(about.source, 100)}{inside}{goes}\n")
+    notes = []
+    for number, wanted in enumerate(answer.looked_for):
+        count = _count(answer.totals[number], "place")
+        notes.append(f"Looked for: {clean(wanted)}: {count}. {answer.notes.get(number, '')}".rstrip())
+    if answer.more:
+        notes.append(f"{answer.more:,} more not shown. Use --limit 0 to see all of them.")
+    for result in answer.results:
+        notes += _short_notes(result)
+    return "".join(lines), notes + [f"NOT CHECKED: {clean(problem)}" for problem in answer.problems]
+
+
+def _what(one: Found) -> str:
+    return KINDS[one.kind] + (FITS[one.match] if one.kind in ("message", "text") else "")
+
+
+def found_as_text(answer: Answer, paint: Paint | None = None) -> str:
+    """One part for each thing that was looked for, the best places first, then what could not be checked."""
+    paint = paint or Paint(False)
+    lines: list[str] = []
+    for number, wanted in enumerate(answer.looked_for):
+        mine = [one for one in answer.found if one.looked_for == number]
+        total = answer.totals[number]
+        lines += [_bar(paint, "part", f"Looked for: {clean(wanted)}", _count(total, "place")), ""]
+        if not total:
+            lines += [*wrapped(answer.notes[number], paint.width), ""]
+        for one in mine:
+            lines += [*_found(one, paint), "", ""]
+        if total > len(mine):
+            lines += [f"{total - len(mine):,} more not shown. Use --limit 0 to see all of them.", ""]
+    # Each folder has files of its own that were not read.
+    ends = []
+    for folder, result in zip(answer.folders, answer.results, strict=True):
+        files = f"{_files(sum(result.languages.values()))} checked in {clean(folder)}"
+        ends += [paint("bold", f"Looked in: {files}"), *_not_checked(result, paint), ""]
+    ends += [f"{paint('bold', 'NOT CHECKED:')} {clean(problem)}" for problem in answer.problems]
+    return "\n".join([*lines, _bar(paint, "part", "The whole search"), "", *ends]).rstrip("\n") + "\n"
+
+
+def _joined(folder: str, path: str) -> str:
+    """A path that can be opened from where the program was started."""
+    # A file that was given itself has its own name as its path.
+    return folder if os.path.isfile(folder) else os.path.join(folder, path) if folder != "." else path
+
+
+def _opened(folder: str, path: str) -> str:
+    """The path that begins a line of the short form. One made to look like such a line itself is put in quotes."""
+    whole = _joined(folder, path)
+    if not os.path.isabs(whole) and not whole.startswith("."):
+        whole = os.path.join(".", whole)
+    shown = clean(whole)
+    return json.dumps(shown, ensure_ascii=False) if ":" in os.path.splitdrive(shown)[1] else shown
+
+
+def _found(one: Found, paint: Paint) -> list[str]:
+    about = one.about
+    lines = [_bar(paint, "file", clean(_joined(one.folder, about.path)), f"line {about.line}"), ""]
+    lines += [f"  {paint('bold', _what(one))}", "", *_code(about, paint), ""]
+    if about.text and "{" in about.text:
+        lines.append(f"    The text: {clean(about.text)}")
+    if about.function:
+        lines.append(f"    It is in the function {clean(about.function)}.")
+    if about.written_line:
+        written = clean(_joined(one.folder, about.written_path))
+        lines.append(f"    The message is written in {written}, line {about.written_line}.")
+    if about.goes_to:
+        lines += wrapped(f"Who gets it: {PLACES[about.goes_to]}.", paint.width)
+    steps = [replace(step, path=_joined(one.folder, step.path)) for step in about.passed_through]
+    lines += _way(steps, about.other_ends, paint)
+    if one.called_from or one.called_from_more:
+        count = len(one.called_from) + one.called_from_more
+        if count > MANY_CALLS:
+            lines += ["", *wrapped(
+                f"A function with this name is called in about {count:,} places, and most of them can mean another one"
+                f"{'. In the same file:' if one.called_from else '.'}", paint.width,
+            )]
+        else:
+            lines += ["", "    The function may be called from:"]
+        for call in one.called_from[:MAX_PATHS]:
+            inside = f", in {clean(call.function)}" if call.function else ""
+            path = clean(_joined(call.folder, call.path))
+            lines.append(f"      {paint.signs['way']} {path}, line {call.line}{inside}")
+        if MAX_PATHS < count <= MANY_CALLS:
+            lines.append(f"      ... and {count - MAX_PATHS:,} more")
+    for finding in one.findings:
+        level = paint(f"bold {finding.severity}", LEVELS[finding.severity][0])
+        lines += ["", f"    {level}  {paint('bold', RULES[finding.rule][0])}  {paint('quiet', finding.rule)}"]
+        lines += [*_problem(finding, paint.width), "", *_fix(finding, paint)]
+    return lines
+
+
+def found_as_json(answer: Answer) -> str:
+    findings = {
+        (one.folder, finding.fingerprint): {**_record(finding), "folder": one.folder}
+        for one in answer.found for finding in one.findings
+    }
+    rules = {finding["rule"] for finding in findings.values()}
+
+    def listed(key: str) -> list[dict]:
+        return [
+            {"folder": folder, "path": path}
+            for folder, result in zip(answer.folders, answer.results, strict=True) for path in getattr(result, key)
+        ]
+
+    text = json.dumps(
+        {
+            "format_version": FORMAT_VERSION,
+            "looked_for": [
+                {"what": wanted, "places": answer.totals[number], "note": answer.notes.get(number, "")}
+                for number, wanted in enumerate(answer.looked_for)
+            ],
+            "found": [
+                {
+                    "kind": one.kind, "match": one.match, "looked_for": one.looked_for, "folder": one.folder,
+                    **_record(one.about), "findings": [finding.fingerprint for finding in one.findings],
+                    "called_from": [asdict(call) for call in one.called_from],
+                    "called_from_more": one.called_from_more,
+                }
+                for one in answer.found
+            ],
+            "found_more": answer.more,
+            "findings": list(findings.values()),
+            "rules": {
+                rule: {"title": title, "meaning": meaning} for rule, (title, meaning) in RULES.items() if rule in rules
+            },
+            "files_checked": dict(sum((result.languages for result in answer.results), Counter())),
+            "not_checked": dict(sum((result.unchecked for result in answer.results), Counter())),
+            "languages_left_out": dict(sum((result.left_out for result in answer.results), Counter())),
+            "partly_read": listed("partly_read"),
+            "folders_left_out": listed("skipped_folders"),
+            "links_not_followed": listed("links"),
+            "more_rounds": any(result.more_rounds for result in answer.results),
+            "problems": [problem for result in answer.results for problem in result.problems] + answer.problems,
+        },
+        indent=2,
+    )
+    return text.replace("#", "\\u0023") + "\n"
+
+
+def _record(one: Finding | MessageEntry) -> dict:
+    """A finding or a message for the JSON report, without what is only there for the scan itself."""
+    record = {key: value for key, value in vars(one).items() if key not in KEPT_INSIDE}
+    record["passed_through"] = [
+        {"path": s.path, "line": s.line, "function": s.function, "source": s.source} for s in one.passed_through
+    ]
+    return record
+
+
+def _code(finding: Finding | MessageEntry, paint: Paint) -> list[str]:
     """The code of a finding with its line numbers, set in as it is in the file."""
     first, *rest = finding.source.expandtabs(4).split("\n")
     # The first line comes without the space before it, so the others are moved by what they have in common.
@@ -345,7 +588,7 @@ def as_json(result: ScanResult, findings: list[Finding], known: int, all_message
     text = json.dumps(
         {
             "format_version": FORMAT_VERSION,
-            "findings": [{k: v for k, v in asdict(f).items() if k != "old_fingerprint"} for f in findings],
+            "findings": [_record(f) for f in findings],
             # What each kind of finding is, said once.
             "rules": {
                 rule: {"title": title, "meaning": meaning}
@@ -353,7 +596,7 @@ def as_json(result: ScanResult, findings: list[Finding], known: int, all_message
             },
             "in_baseline": known,
             "reported_at": [asdict(p) for p in result.places],
-            **({"messages": [asdict(m) for m in result.messages]} if all_messages else {}),
+            **({"messages": [_record(m) for m in result.messages]} if all_messages else {}),
             "languages": [_language(result, n, c, findings) for n, c in result.languages.most_common()],
             "languages_left_out": dict(result.left_out),
             "languages_not_supported": [
@@ -375,6 +618,10 @@ def as_json(result: ScanResult, findings: list[Finding], known: int, all_message
                 "not_used": result.unused_exclude,
             },
             "links_not_followed": result.links,
+            "changed_since": result.changed_since or None,
+            "files_not_changed": result.unchanged,
+            "more_rounds": result.more_rounds,
+            "not_cached": {"files": result.not_kept, "why": result.why_not_kept},
             "problems": result.problems,
         },
         indent=2,

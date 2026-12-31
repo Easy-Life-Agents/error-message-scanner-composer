@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "error-message-scanner"
-version = "0.4.0"
+version = "0.5.0"
 description = "Finds hidden errors and vague error messages in a code base."
 readme = "README.md"
 requires-python = ">=3.11"

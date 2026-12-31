@@ -33,6 +33,10 @@ ALIAS = re.compile(r"^(?:[@~#]/|\$(?=lib/))")
 SCRIPT_END = re.compile(r"\.(?:[mc]?[jt]sx?|svelte)$")
 
 
+# The file, the class, the name and the number of parameters of a function.
+Key = tuple[str, str, str, int | None]
+
+
 @dataclass(frozen=True)
 class Written:
     """A text and the place it is written, for one used somewhere else. An empty path is the same file."""
@@ -50,6 +54,20 @@ class Written:
     @property
     def size(self) -> int:
         return TEXT_SIZE + len(self.text) + len(self.literal) + sum(TEXT_SIZE + len(value) for value in self.values)
+
+
+@dataclass(frozen=True)
+class Step:
+    """One place that a message passes through."""
+
+    path: str
+    line: int
+    function: str
+    source: str
+    # The function it is handed to next, with its file. None where it is reported.
+    leads_to: Key | None = None
+    # Who gets it, where it is reported.
+    goes_to: str = ""
 
 
 class TooMuchWork(Exception):  # noqa: N818 - it ends the search and is no error
@@ -79,10 +97,6 @@ class PassedOn:
         )
 
 
-# The file, the class, the name and the number of parameters of a function.
-Key = tuple[str, str, str, int | None]
-
-
 class Table:
     """The files that define each name."""
 
@@ -107,6 +121,8 @@ class Links:
     """What one file defines and uses. The `owner` in a key is a class or an object, or empty."""
 
     passed_on: set[PassedOn] = field(default_factory=set)
+    # What those do with it, by their class, name and number of parameters.
+    steps: dict[tuple[str, str, int | None], list[Step]] = field(default_factory=dict)
     functions: Counter[tuple[str, str, int | None]] = field(default_factory=Counter)
     # Each class with those it extends. None for a name used for two of them.
     classes: dict[str, tuple[str, ...] | None] = field(default_factory=dict)
@@ -166,6 +182,8 @@ class Known:
         self._left: int | None = None
         # The places that the last name looked up can mean, when there is more than one.
         self._either: list[tuple[str, str]] = []
+        # The function that the last call looked up means.
+        self.meant: Key | None = None
 
     @property
     def names(self) -> frozenset[str]:
@@ -399,7 +417,7 @@ class Known:
     def function(self, path: str, owner: str, name: str, arity: int | None) -> PassedOn | None:
         """What the function called hands on, or None."""
         self._either = []
-        key = self._key(path, owner, name, arity)
+        self.meant = key = self._key(path, owner, name, arity)
         if key is not None or not self._either:
             return self._passed_on.get(key) if key is not None else None
         # Each of them may be the one called.

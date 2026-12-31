@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Iterator
 
@@ -42,6 +43,7 @@ class JavaScriptPack(CurlyPack):
     call_type = "call_expression"
     created_type = "new_expression"
     string_types = frozenset({"string", "template_string"})
+    markup_types = frozenset({"jsx_element", "jsx_fragment"})
     identifier_types = frozenset({"identifier", "shorthand_property_identifier"})
 
     def grammar(self, extension: str = "") -> object:
@@ -330,6 +332,17 @@ class JavaScriptPack(CurlyPack):
                 message.add_literal(" ")
             elif child.type == "template_substitution":
                 message.add_value(text_of(child)[2:-1].strip())
+
+    def fill_searched(self, node: Node, message: Message, rules: Rules) -> None:
+        if node.type not in self.markup_types:
+            super().fill_searched(node, message, rules)
+            return
+        for child in node.named_children:
+            if child.type in ("jsx_text", "html_character_reference"):
+                message.add_literal(html.unescape(text_of(child)))
+            elif child.type not in ("jsx_opening_element", "jsx_closing_element"):
+                # The tags inside it are read on their own.
+                message.add_value("")
 
     def values_in(self, node: Node) -> list[str]:
         if node.type == "object":

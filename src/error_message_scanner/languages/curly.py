@@ -101,6 +101,7 @@ class CurlyPack(LanguagePack):
 
     def visit_call(self, node: Node, state: State) -> None:
         receiver, name = self.split(node)
+        state.note_call(node, name)
         arguments = self.arguments(node.child_by_field_name("arguments"))
         rule = state.rules.find_call(receiver, name, arguments)
         if rule is not None:

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from .linked import Known
+    from .search import Search
 
 
 class ArgumentsAfter(Protocol):
@@ -70,6 +71,9 @@ class Rules:
     # What the first pass found in the other files, and the path of the one being read.
     known: Known | None = None
     path: str = ""
+    # What somebody looks for, and the functions whose calls are asked for.
+    search: Search | None = None
+    calls_to: frozenset[str] = frozenset()
 
     def find_call(self, receiver: str, name: str, arguments: ArgumentsAfter) -> CallRule | None:
         return next((r for r in self.calls if r.matches(receiver, name, arguments)), None)

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from tree_sitter import Node
 
-from ..linked import MAX_LINKED_IN_FILE, Known, PassedOn, Written
+from ..linked import MAX_LINKED_IN_FILE, Known, PassedOn, Step, Written
 from ..model import MAX_NAME, FileFacts, Function, Handler, Message, Report
 from ..rules import CallRule, Rules
 
@@ -655,6 +655,14 @@ class Follower:
         function, owner = self.names.functions.get(home, (None, None))
         if function is None or owner is None or name not in function.positions or not held.report.listed:
             return
+        steps = self.links.steps.setdefault((owner, function.name, function.arity), [])
+        report = held.report
+        step = Step(
+            self.rules.path, report.line, function.name, " ".join(report.source[:MAX_TEXT].split())[:MAX_NAME],
+            report.leads_to, "" if report.leads_to else report.goes_to,
+        )
+        if len(steps) < MAX_TEXTS and step not in steps:
+            steps.append(step)
         self.links.passed_on.add(
             PassedOn(
                 owner, function.name, function.arity, function.positions[name], name.lstrip("$"),

@@ -8,8 +8,21 @@ from dataclasses import dataclass, replace
 
 from tree_sitter import Language, Node, Parser
 
-from ..linked import INSIDE, MAX_STARS
-from ..model import CALLER, CONSOLE, LOG, MAX_NAME, SCREEN, FileFacts, Function, Handler, Message, Report, Suppression
+from ..linked import INSIDE, MAX_STARS, Key
+from ..model import (
+    CALLER,
+    CONSOLE,
+    LOG,
+    MAX_NAME,
+    SCREEN,
+    Call,
+    FileFacts,
+    Function,
+    Handler,
+    Message,
+    Report,
+    Suppression,
+)
 from ..rules import CallRule, Rules
 from .follow import TWO_PLACES, Follower, Held, Names, class_name, text_of
 
@@ -137,6 +150,7 @@ class Above:
 
 
 NOWHERE = Above(None, None)
+JOINS = {"binary_expression", "binary_operator"}
 # What stands before a name that belongs to the class the code is in.
 OWN = {"self", "cls", "this", "$this", "static"}
 OWNER = re.compile(r"\\?[A-Za-z_][\w\\]*")
@@ -268,6 +282,8 @@ class LanguagePack:
             if node.type in self.noted_types:
                 self.note(node, state)
             self.visit(node, state)
+            if rules.search is not None:
+                self._look_for(node, state)
             if node.child_count:
                 nested = above.nested if above is not None else 0
                 if node.type in self.nesting_types or node.type == self.handler_type:
@@ -290,6 +306,48 @@ class LanguagePack:
         self._read_comments(comments, source, facts)
         Follower(self, facts, rules).run()
         return facts
+
+    # Text between tags in the code itself.
+    markup_types: frozenset[str] = frozenset()
+
+    @property
+    def text_types(self) -> frozenset[str]:
+        return self.string_types
+
+    def _look_for(self, node: Node, state: State) -> None:
+        """Notes a text, or the function around a line, that somebody looks for."""
+        facts, search, function = state.facts, state.rules.search, state.function
+        name = function.name if function is not None else ""
+        if node.type in self.function_types:
+            first, last = line_of(node), node.end_point[0] + 1
+            facts.around.update({line: name for line in search.lines(state.rules.path) if first <= line <= last})
+        if not (search.texts or search.everything):
+            return
+        around = state.above.node if state.above is not None else None
+        joined = self._joins(node)
+        if not joined and node.type not in self.text_types and node.type not in self.markup_types:
+            return
+        # A part of a text that was read as a whole, or a text on a line of its own, which is a remark in Python.
+        if around is not None and (around.type in self.text_types or self._joins(around)):
+            return
+        if around is not None and around.type == "expression_statement":
+            return
+        message = Message()
+        message.with_signs = True
+        self.fill_searched(node, message, state.rules)
+        if message.literal.strip():
+            facts.note_text(search, line_of(node), message.text, text_of(node), name)
+
+    def fill_searched(self, node: Node, message: Message, rules: Rules) -> None:
+        """Adds what a person can see of a text, which may be more than what is judged."""
+        self.fill_message(node, message, rules)
+
+    @staticmethod
+    def _joins(node: Node) -> bool:
+        """True for texts and values put together with a plus or a dot."""
+        if node.type not in JOINS:
+            return False
+        return text_of(node.child_by_field_name("operator")) in ("+", ".")
 
     def _note_function(self, node: Node, function: Function | None, above: Above | None, facts: FileFacts) -> None:
         names, positions, arity = self.parameters(node)
@@ -414,6 +472,11 @@ class State:
             if links.has_room(module):
                 links.stars.append(module)
 
+    def note_call(self, node: Node, name: str) -> None:
+        """Notes a call to a function that somebody asks about."""
+        if name in self.rules.calls_to and self.facts.has_room(len(name)):
+            self.facts.calls.append(Call(line_of(node), name, self.function.name if self.function else ""))
+
     def follow_call(self, node: Node, receiver: str, name: str, arguments: Arguments) -> None:
         """Reports a call to a function that hands its text on as a message."""
         known, links = self.rules.known, self.facts.links
@@ -449,7 +512,7 @@ class State:
         if arguments.pick(rule) is not None:
             call = f"{receiver}{self.pack.joined_by}{name}" if receiver else name
             reports, held = len(self.facts.reports), len(self.facts.held)
-            self.report(node, call, rule, arguments, False, passes=True)
+            self.report(node, call, rule, arguments, False, passes=True, leads_to=known.meant)
             if found.unsure:
                 # It is listed, and nothing else follows from it.
                 del self.facts.held[held:]
@@ -536,6 +599,7 @@ class State:
     def report(
         self, node: Node, call: str, rule: CallRule, arguments: Arguments, has_cause: bool,
         message: Message | None = None, passes: bool = False, made_by: str = "",
+        leads_to: Key | None = None,
     ) -> None:
         if rule.in_catch and self.handler is None:
             return
@@ -573,7 +637,7 @@ class State:
             line_of(node), text_of(node), call, rule.goes_to, message, cause,
             self.function, self.handler, rule.scored and not unjudged, rule.listed and not silent, level,
             self.conditions(),
-            passes=passes, made_by=made_by[:MAX_NAME],
+            passes=passes, made_by=made_by[:MAX_NAME], leads_to=leads_to,
         )
         owners = []
         if self.handler is not None:

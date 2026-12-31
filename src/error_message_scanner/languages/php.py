@@ -5,7 +5,7 @@ import re
 import tree_sitter_php
 from tree_sitter import Node
 
-from ..model import MAX_NAME, SCREEN, Function, Handler, Message
+from ..model import MAX_NAME, SCREEN, FileFacts, Function, Handler, Message
 from ..rules import CallRule, Rules
 from .base import (
     CONSTRAINT,
@@ -40,6 +40,9 @@ CALLS = {
     "function_call_expression": None,
 }
 
+# What stands between the parts of a page.
+CODE = re.compile(r"<\?.*?(?:\?>|\Z)", re.DOTALL)
+
 
 class PhpPack(LanguagePack):
     name = "PHP"
@@ -66,6 +69,13 @@ class PhpPack(LanguagePack):
 
     def grammar(self, extension: str = "") -> object:
         return tree_sitter_php.language_php()
+
+    def read(self, source: bytes, rules: Rules, extension: str = "") -> FileFacts:
+        facts = super().read(source, rules, extension)
+        if rules.search is not None and (rules.search.texts or rules.search.everything):
+            page = CODE.sub(lambda code: "\n" * code[0].count("\n") or "{}", source.decode("utf-8", "replace"))
+            facts.note_page(rules.search, page)
+        return facts
 
     def read_function(self, node: Node, above: Above | None) -> Function:
         listed = node.child_by_field_name("parameters")
@@ -274,6 +284,7 @@ class PhpPack(LanguagePack):
 
     def _visit_call(self, node: Node, state: State) -> None:
         receiver, name = self._split(node)
+        state.note_call(node, name)
         arguments = self._arguments(node.child_by_field_name("arguments"))
         for place, given in enumerate(arguments.positional):
             if given.type == "variable_name":
@@ -388,7 +399,13 @@ class PhpPack(LanguagePack):
         if depth > MAX_DEPTH:
             message.add_value(text_of(node))
         elif node.type in ("string", "encapsed_string", "heredoc", "heredoc_body", "nowdoc", "nowdoc_body"):
+            start = end = node.start_byte
+            source = node.text if message.with_signs else b""
             for child in node.named_children:
+                if b"\n" in source[end - start : child.start_byte - start]:
+                    # The parser leaves out where a line ends.
+                    message.add_literal("\n")
+                end = child.end_byte
                 if child.type in ("string_content", "nowdoc_string"):
                     message.add_literal(text_of(child))
                 elif child.type in ("heredoc_body", "nowdoc_body"):

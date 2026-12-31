@@ -90,6 +90,7 @@ def find(path: str, facts: FileFacts, language: str = "") -> tuple[list[Finding]
     for report in facts.reports:
         written_path, written_line = report.written or ("", None)
         placed = {"written_path": written_path or path, "written_line": written_line} if written_line else {}
+        placed["leads_to"] = report.leads_to
 
         def judged(*given, add=add, placed=placed, accepted=report.accepted, **more) -> Finding | None:
             return add(*given, **more, **placed) if not accepted else None

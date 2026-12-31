@@ -224,6 +224,7 @@ class PythonPack(LanguagePack):
 
     def _visit_call(self, node: Node, state: State) -> None:
         receiver, name = self._split(node.child_by_field_name("function"))
+        state.note_call(node, name)
         arguments = self._arguments(node)
         if name == "exc_info" or (name == "format_exc" and receiver == "traceback"):
             state.note_error_use()

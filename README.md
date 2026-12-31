@@ -73,11 +73,26 @@ above works in both.
 A text kept in a variable, a constant or a parameter is followed to where it is written, also in another file. The
 rules come from [Error messages that can be acted on](https://github.com/Easy-Life-Agents/error-message-scanner/blob/main/STANDARD.md), a draft that is open for discussion.
 
+## Find where a message comes from
+
+Give a line from the log, or what somebody saw on the screen:
+
+    vendor/bin/error-message-scanner web/modules/custom --find "Order 12 was not paid"
+
+It shows where the message is written, each file it passes through, where its function may be called and how to make it
+better. The values in it, such as `12`, can be anything. `--find-at src/Order.php:42` shows what is reported at a line,
+and `--find -` reads the lines of another program. [More about it](https://github.com/Easy-Life-Agents/error-message-scanner#find-where-a-message-comes-from).
+
 ## Options
 
 | Option | What it does |
 |---|---|
+| `--find TEXT`, `--find-at FILE:LINE` | Shows where a message comes from, see above |
 | `--format json` | Output for another program |
+| `--format short` | One line for each problem |
+| `--cache FOLDER` | Keeps what was found there, so that the next scan is faster. It has to be outside the project, and holds pieces of the code |
+| `--changed-since main` | Reports only on files that changed since a Git commit, branch or tag |
+| `--rounds 1` | How often to go on into other files to follow a message |
 | `--color never` | Leaves out the color that a terminal gets |
 | `--all-messages` | Lists every error message, the good ones too |
 | `--language PHP` | Checks one language, and may be repeated |
@@ -87,7 +102,7 @@ rules come from [Error messages that can be acted on](https://github.com/Easy-Li
 | `--fail-on high` | Exit code 1 from this severity up |
 | `--time-limit 600` | Stops after ten minutes |
 
-Exit code 0 means no findings, 1 means there are findings, and 2 means the scan is not complete.
+Exit code 0 means no findings, or a search that read everything, 1 means there are findings, and 2 means the scan is not complete.
 
 ## In a build
 
