@@ -253,8 +253,15 @@ def _fix(finding: Finding, paint: Paint) -> list[str]:
         lines += wrapped(words, paint.width, dot)
         if whole:
             fits = columns(lines[-1]) + 1 + columns(whole) <= paint.width
-            shown = paint("comment", whole) if found.group() == " here: " else whole
-            lines.append(f"{lines.pop()} {shown}" if fits else f"        {shown}")
+            if fits:
+                before = f"{lines.pop()} "
+            elif found.group().startswith("Show"):
+                # These words can be those of the scanned code alone, and a line that began with them could pass for one
+                # of the report.
+                before, whole = "        ", f'"{whole}"'
+            else:
+                before = "        "
+            lines.append(before + (paint("comment", whole) if found.group() == " here: " else whole))
     if len(ways) == 1 and not better and finding.rule in NEEDS_WORDS:
         lines += wrapped(f"For example: {EXAMPLE}", paint.width, "        ")
     return lines
@@ -338,7 +345,7 @@ def as_json(result: ScanResult, findings: list[Finding], known: int, all_message
     text = json.dumps(
         {
             "format_version": FORMAT_VERSION,
-            "findings": [asdict(f) for f in findings],
+            "findings": [{k: v for k, v in asdict(f).items() if k != "old_fingerprint"} for f in findings],
             # What each kind of finding is, said once.
             "rules": {
                 rule: {"title": title, "meaning": meaning}

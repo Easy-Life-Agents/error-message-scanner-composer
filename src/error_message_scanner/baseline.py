@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from .files import read_file
@@ -50,7 +51,7 @@ def write(path: Path, findings: list[Finding], scanned: Path | None = None) -> N
         {"fingerprint": f.fingerprint, "rule": f.rule, "path": f.path, "function": f.function}
         for f in sorted(findings, key=lambda f: (f.path, f.line, f.rule))
     ]
-    text = json.dumps({"version": VERSION, "findings": entries}, indent=1) + "\n"
+    text = json.dumps({"version": VERSION, "with_texts": True, "findings": entries}, indent=1) + "\n"
     shown = clean(str(path))
     if path.is_symlink():
         # A link in the code being scanned could point at any file of the person running this.
@@ -108,7 +109,17 @@ def _write_in_place(path: Path, text: str) -> None:
         opened.write(text)
 
 
-def read(path: Path) -> set[str]:
+@dataclass
+class Baseline:
+    names: set[str]
+    # Before 0.4.0 the name of a problem did not hold a text that is written in another place.
+    with_texts: bool
+
+    def has(self, finding: Finding) -> bool:
+        return finding.fingerprint in self.names or (not self.with_texts and finding.old_fingerprint in self.names)
+
+
+def read(path: Path) -> Baseline:
     shown = clean(str(path))
     try:
         data = json.loads(read_file(path, MAX_BYTES))
@@ -118,7 +129,7 @@ def read(path: Path) -> set[str]:
                 f"The baseline {shown} has version {version}, which this scanner cannot read. Make a new one with "
                 "--write-baseline."
             )
-        return {entry["fingerprint"] for entry in data["findings"]}
+        return Baseline({entry["fingerprint"] for entry in data["findings"]}, data.get("with_texts") is True)
     except OSError as error:
         raise BaselineError(f"Could not read the baseline {shown}: {error.strerror}.") from error
     except (ValueError, KeyError, TypeError, RecursionError) as error:

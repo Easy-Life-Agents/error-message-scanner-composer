@@ -189,9 +189,17 @@ def _add_fingerprints(items: list[Finding] | list[MessageEntry], elsewhere: dict
     A text that is written in another place belongs to the name, for it can change while the call does not.
     """
     seen: Counter[str] = Counter()
+    seen_without: Counter[str] = Counter()
+
+    def name(key: str, seen: Counter[str]) -> str:
+        seen[key] += 1
+        return hashlib.sha256(f"{key}\0{seen[key]}".encode("utf-8", "surrogateescape")).hexdigest()[:20]
+
     for item in items:
         source = " ".join(item.source.split())
         kind = item.rule if isinstance(item, Finding) else "message"
-        key = "\0".join((kind, item.path, item.function, source, *filter(None, (elsewhere.get(id(item)),))))
-        seen[key] += 1
-        item.fingerprint = hashlib.sha256(f"{key}\0{seen[key]}".encode("utf-8", "surrogateescape")).hexdigest()[:20]
+        key = "\0".join((kind, item.path, item.function, source))
+        if isinstance(item, Finding):
+            item.old_fingerprint = name(key, seen_without)
+        text = elsewhere.get(id(item))
+        item.fingerprint = name(f"{key}\0{text}" if text else key, seen)

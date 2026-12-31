@@ -246,3 +246,5 @@ class Finding:
     written_path: str = ""
     written_line: int | None = None
     fingerprint: str = ""
+    # The name that versions before 0.4.0 gave it. Only for a baseline written by one of them, and not in a report.
+    old_fingerprint: str = ""

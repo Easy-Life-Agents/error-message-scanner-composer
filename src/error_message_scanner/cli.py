@@ -198,7 +198,7 @@ def _main(argv: list[str] | None) -> int:
         return bool(result.problems or result.nothing_read or (result.partly_read and not options.allow_partial))
 
     try:
-        known = baseline.read(options.baseline) if options.baseline else set()
+        known = baseline.read(options.baseline) if options.baseline else None
         result = scan(
             options.path, options.exclude, all_messages=options.all_messages, languages=options.language, apart=True,
             seconds=options.time_limit,
@@ -226,7 +226,7 @@ def _main(argv: list[str] | None) -> int:
     except baseline.BaselineError as error:
         print(error, file=sys.stderr)
         return 2
-    new = [f for f in result.findings if f.fingerprint not in known]
+    new = [f for f in result.findings if known is None or not known.has(f)]
     hidden = len(result.findings) - len(new)
     if options.format == "json":
         text = output.as_json(result, new, hidden, options.all_messages)
