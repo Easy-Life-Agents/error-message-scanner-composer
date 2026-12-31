@@ -13,7 +13,7 @@ from ..model import CALLER, CONSOLE, LOG, MAX_NAME, SCREEN, FileFacts, Function,
 from ..rules import CallRule, Rules
 from .follow import TWO_PLACES, Follower, Held, Names, class_name, text_of
 
-ACCEPT = re.compile(r"error-scan:\s*ok\b[\s:-]*(.*)", re.IGNORECASE)
+ACCEPT = re.compile(r"error-scan:\s*ok\b[\s:-]*+(?!<your reason>)(.*)", re.IGNORECASE)
 
 # A message nested deeper than this is read as an unknown value.
 MAX_DEPTH = 100

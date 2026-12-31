@@ -92,6 +92,9 @@ Exit code 0 means no findings, 1 means there are findings, and 2 means the scan 
 
 `composer check-errors` then fails only for findings that are new.
 
+The report shows the lines of code it is about, which can include a password written in them. Keep it, and the log of a
+build that prints it, as private as the code.
+
 ## From PHP
 
     $folder = \Composer\InstalledVersions::getInstallPath('easy-life-agents/error-message-scanner');

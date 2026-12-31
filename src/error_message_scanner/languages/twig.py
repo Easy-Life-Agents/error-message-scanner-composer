@@ -527,7 +527,8 @@ class Template:
             beside = self.source[begins : piece.start].strip()
             self.facts.accepted.add(line if beside else self.line(piece.end - 1) + 1)
         for found in HTML_REASON.finditer(self.source):
-            if not ACCEPT.search(found.group(1)).group(1).strip():
+            reason = ACCEPT.search(found.group(1))
+            if reason is None or not reason.group(1).strip():
                 continue
             line = self.line(found.start())
             begins = self.breaks[line - 2] + 1 if line > 1 else 0
