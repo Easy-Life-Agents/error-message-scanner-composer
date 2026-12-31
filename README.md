@@ -43,9 +43,19 @@ above works in both.
 
 ## What it finds
 
-    src/Invoices.php:42  high  silent-catch
-        Every kind of error is caught here and nothing is reported.
-        Try: Log it with its cause, pass it on, or add a comment: error-scan: ok <reason>
+    src/Invoices.php, line 6   SERIOUS   Hidden error (silent-catch)
+
+        6 | catch (\Exception $e) {
+        7 | }
+
+        If anything goes wrong here, it looks as if nobody is told: this scanner found no message and
+        nothing in the log.
+
+        To fix it, do one of these:
+          - Write the error in the log, for example: Could not load the invoice {$invoice_id}: {$e->getMessage()}.
+          - Do not catch it here, or raise it again, so that the code that called this can deal with it.
+          - If this is on purpose, say why in a comment here: // error-scan: ok <your reason>
+        Each { } stands for a value that your code puts in.
 
 | Rule | What it means |
 |---|---|

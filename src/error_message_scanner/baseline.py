@@ -62,7 +62,7 @@ def write(path: Path, findings: list[Finding], scanned: Path | None = None) -> N
         )
     if len(text) > MAX_BYTES:
         raise BaselineError(
-            f"{len(findings):,} findings are too many for one baseline, so nothing was written. "
+            f"{len(findings):,} problems are too many for one baseline, so nothing was written. "
             "Scan the folders one by one, each with its own baseline."
         )
     try:
@@ -114,9 +114,12 @@ def read(path: Path) -> set[str]:
         data = json.loads(read_file(path, MAX_BYTES))
         if data["version"] != VERSION:
             version = clean(str(data["version"]), 40)
-            raise BaselineError(f"The baseline {shown} has version {version}. Write it again.")
+            raise BaselineError(
+                f"The baseline {shown} has version {version}, which this scanner cannot read. Make a new one with "
+                "--write-baseline."
+            )
         return {entry["fingerprint"] for entry in data["findings"]}
     except OSError as error:
         raise BaselineError(f"Could not read the baseline {shown}: {error.strerror}.") from error
     except (ValueError, KeyError, TypeError, RecursionError) as error:
-        raise BaselineError(f"{shown} is not a baseline file. Write it again with --write-baseline.") from error
+        raise BaselineError(f"{shown} is not a baseline file. Make one with --write-baseline.") from error

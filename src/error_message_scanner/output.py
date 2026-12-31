@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+import textwrap
 from collections import Counter
 from dataclasses import asdict
 
 from .model import CALLER, CONSOLE, GOOD, LOG, NOT_JUDGED, PROBLEM, SCREEN, SEVERITIES, Finding, MessageEntry
 from .scan import PLATFORM_LANGUAGE, UNKNOWN, ScanResult
+from .words import EXAMPLE, LEVELS, RULES, join
 
 # Raised when a key changes its name or meaning, so a program reading this can tell.
 FORMAT_VERSION = 1
@@ -16,12 +18,22 @@ FORMAT_VERSION = 1
 # Build servers act on lines such as `::set-env` and `##vso[...]`, which scanned code could hold.
 BUILD_COMMAND = re.compile(r"^:(?=:)|#(?=#(?:\[|vso\[|teamcity\[))", re.IGNORECASE)
 
+# Who gets a message.
 PLACES = {
-    SCREEN: "a person sees it",
-    LOG: "a log",
-    CALLER: "passed to the calling code",
-    CONSOLE: "the console",
+    SCREEN: "the person using the program",
+    LOG: "whoever reads the log",
+    CALLER: "another part of the program, which can show it or log it",
+    CONSOLE: "whoever looks at the console",
 }
+STATUSES = {GOOD: "good", PROBLEM: "with a problem", NOT_JUDGED: "could not be judged"}
+# Lines of code shown for one problem.
+MAX_LINES = 6
+MAX_PATHS = 10
+# The rules whose words repeat a text of the code.
+GIVES_TEXT = {"vague-message", "weak-message"}
+WIDTH = 100
+VALUES = "    Each { } stands for a value that your code puts in."
+CLOSING = re.compile(r"[)}\]]")
 
 
 def clean(text: str, limit: int = 160) -> str:
@@ -42,33 +54,53 @@ def as_text(
         lines += [language, "=" * len(language), ""]
         lines += _finding_list(mine, limit)
         if where:
-            lines.append("Every place an error is reported:")
+            lines.append("Every place that reports an error, and who gets the message:")
             lines += [
-                f"    {clean(p.path)}:{p.line}  {PLACES[p.goes_to]}  {clean(p.call, 80)}"
+                f"    {clean(p.path)}, line {p.line}: {clean(p.call, 80)}, for {PLACES[p.goes_to]}"
                 for p in result.places
                 if p.language == language
             ]
             lines.append("")
         if all_messages:
             lines += _message_list([m for m in result.messages if m.language == language])
-        lines += _language_totals(result, language, files, mine)
+        lines += _language_totals(result, language, files, mine, known)
 
     if len(result.languages) > 1:
-        lines.append(f"All languages: {_files(sum(result.languages.values()))}, findings: {_severities(findings)}")
+        lines.append(f"All languages: {_files(sum(result.languages.values()))} checked. {_problems(findings, known)}")
     if not result.languages:
         lines.append("No code was checked.")
+    if findings:
+        lines += [*([""] if lines[-1] else []), "What the words mean:"]
+        lines += [
+            line for severity, (word, meaning) in LEVELS.items() if any(f.severity == severity for f in findings)
+            for line in _wrapped(f"{word} (called {severity} in the options): {meaning}.")
+        ]
+        lines.append("")
     if known:
-        lines.append(f"Already in the baseline, not shown: {known}")
+        lines.append(f"Not shown: {_count(known, 'older problem')} that the baseline already has.")
     if result.partly_read:
-        lines.append(f"Read only in part, the syntax was not understood or nests too deep: {len(result.partly_read)}")
-        lines += [f"    {clean(path)}" for path in result.partly_read[:10]]
+        lines.append(
+            f"NOT FULLY CHECKED: {_files(len(result.partly_read))} with code this scanner could not understand. It may "
+            "have missed something there:"
+        )
+        lines += _some(result.partly_read)
     if result.skipped_folders:
-        lines.append(f"Folders left out: {len(result.skipped_folders)} (--format json lists them)")
+        lines.append(
+            f"Not checked: {_count(len(result.skipped_folders), 'folder')}. The scanner leaves out hidden folders, "
+            "code of others such as vendor and node_modules, and what you name with --exclude. To see which, use "
+            "--format json."
+        )
     if result.links:
-        lines.append(f"NOT CHECKED, links are not followed: {len(result.links)}")
-        lines += [f"    {clean(path)}" for path in result.links[:10]]
+        lines.append(
+            f"NOT CHECKED: {_count(len(result.links), 'link')} to a file or folder somewhere else. To check one, scan "
+            "the real file or folder:"
+        )
+        lines += _some(result.links)
     lines += [f"NOT CHECKED: {clean(problem)}" for problem in result.problems]
-    lines += [f"Left out by --language: {_files(n, name)}." for name, n in result.left_out.most_common()]
+    lines += [
+        f"Not checked: {_files(n, name)}, because --language asks for something else."
+        for name, n in result.left_out.most_common()
+    ]
     lines += [_not_read(name, count) for name, count in result.unchecked.most_common()]
     return "\n".join(lines) + "\n"
 
@@ -77,30 +109,104 @@ def _finding_list(findings: list[Finding], limit: int) -> list[str]:
     lines: list[str] = []
     findings = sorted(findings, key=lambda f: (-SEVERITIES.index(f.severity), f.path, f.line))
     for finding in findings[:limit] if limit else findings:
-        lines.append(f"{clean(finding.path)}:{finding.line}  {finding.severity}  {finding.rule}")
-        lines.append(f"    {clean(finding.problem, 300)}")
+        title, _ = RULES[finding.rule]
+        lines.append(
+            f"{clean(finding.path)}, line {finding.line}   {LEVELS[finding.severity][0]}   {title} ({finding.rule})"
+        )
+        lines += ["", *_code(finding), "", *_problem(finding)]
         if finding.written_line:
-            lines.append(f"    Its text is written in {clean(finding.written_path)}:{finding.written_line}")
-        if finding.goes_to:
-            lines.append(f"    Goes to: {PLACES[finding.goes_to]}")
-        lines.append(f"    Try: {clean(finding.suggestion, 300)}")
+            lines.append(f"    The message is written in {clean(finding.written_path)}, line {finding.written_line}.")
+        if finding.goes_to and finding.rule != "raw-error-on-screen":
+            lines.append(f"    Who gets it: {PLACES[finding.goes_to]}.")
+        lines += ["", *_fix(finding)]
+        better = finding.suggested_message
+        if ("{" in better and better in finding.suggestion) or (finding.rule in GIVES_TEXT and "{" in finding.problem):
+            lines.append(VALUES)
         lines.append("")
     if limit and len(findings) > limit:
         lines += [f"{len(findings) - limit} more not shown. Use --limit 0 to see all of them.", ""]
     return lines
 
 
-def _language_totals(result: ScanResult, language: str, files: int, findings: list[Finding]) -> list[str]:
+def _code(finding: Finding) -> list[str]:
+    """The code of a finding with its line numbers, set in as it is in the file."""
+    first, *rest = finding.source.expandtabs(4).split("\n")
+    # The first line comes without the space before it, so the others are moved by what they have in common.
+    indents = [len(line) - len(line.lstrip()) for line in rest if line.strip()]
+    move = min(indents, default=0)
+    if rest and not CLOSING.match(rest[-1].lstrip()):
+        move = max(0, move - 4)
+    shown = [first, *(line[move:] if line.strip() else "" for line in rest)][:MAX_LINES]
+    width = len(str(finding.line + len(shown) - 1))
+    lines = []
+    for number, line in enumerate(shown, finding.line):
+        space = " " * min(len(line) - len(line.lstrip()), 40)
+        lines.append(f"    {number:>{width}} | {space}{clean(line)}".rstrip())
+    if len(rest) >= MAX_LINES:
+        lines.append(f"    {'':>{width}} | ... and {_count(len(rest) + 1 - MAX_LINES, 'more line')}")
+    return lines
+
+
+def _some(paths: list[str]) -> list[str]:
+    more = [f"    ... and {len(paths) - MAX_PATHS:,} more, see --format json"] if len(paths) > MAX_PATHS else []
+    return [f"    {clean(path)}" for path in paths[:MAX_PATHS]] + more
+
+
+def _wrapped(text: str, start: str = "    ") -> list[str]:
+    """Lines short enough to read, with those after the first set in as far as it is.
+
+    Only for the words of this scanner. A text of the scanned code could be cut so that a part of it looks like a line
+    of the report, and has to stay on one line.
+    """
+    lines = textwrap.wrap(
+        clean(text, 900), WIDTH - len(start), break_long_words=False, break_on_hyphens=False,
+    )
+    return [(" " * len(start) if number else start) + clean(line, 900) for number, line in enumerate(lines)]
+
+
+def _problem(finding: Finding) -> list[str]:
+    message, quote, lacks = finding.problem.rpartition('". It does not say ')
+    if not quote:
+        return _wrapped(finding.problem)
+    return [f"    {clean(message, 300)}\".", *_wrapped(f"It does not say {lacks}")]
+
+
+def _fix(finding: Finding) -> list[str]:
+    better = finding.suggested_message
+    if better and finding.suggestion == better:
+        return ["    To fix it, write a message such as this one:", f"      {clean(better, 700)}"]
+    ways = finding.suggestion.split("\n")
+    if finding.rule == "raw-error-on-screen" and (better or len(ways) > 1):
+        shown = [f"      - {clean(way, 700)}" for way in ways]
+        return ["    To fix it, do both of these:" if len(ways) > 1 else "    To fix it:", *shown]
+    if len(ways) > 1:
+        lines = ["    To fix it, do one of these:"]
+        for way in ways:
+            # A message and an example of code stay on one line, for the same reason, and so that they can be copied.
+            whole = (better and better in way) or "for example: new " in way
+            lines += [f"      - {clean(way, 700)}"] if whole else _wrapped(way, "      - ")
+        return lines
+    lines = ["    To fix it:", *_wrapped(finding.suggestion, "      ")]
+    if finding.rule in ("no-message", "vague-message", "weak-message", "raw-error-on-screen"):
+        lines += ["    An example of a good message:", f"      {EXAMPLE}"]
+    return lines
+
+
+def _language_totals(
+    result: ScanResult, language: str, files: int, findings: list[Finding], known: int
+) -> list[str]:
     lines = [f"{language}: {_files(files)} checked"]
     platforms = _platforms(result, language)
     if platforms:
         lines.append(f"    Platform rules used: {', '.join(platforms)}")
     places = Counter(p.goes_to for p in result.places if p.language == language)
-    lines.append(f"    Places that catch an error: {result.handlers[language]}")
-    lines.append(f"    Places that report one: {places.total()}")
-    lines += [f"        {words}: {places[key]}" for key, words in PLACES.items() if places[key]]
-    lines.append(f"    Error messages: {_statuses(result.statuses[language])}")
-    lines.append(f"    Findings: {_severities(findings)}")
+    lines.append(f"    {_problems(findings, known)}")
+    lines.append(f"    Errors are caught in {_count(result.handlers[language], 'place')}.")
+    lines.append(f"    Errors are reported in {_count(places.total(), 'place')}{':' if places else '.'}")
+    lines += [f"        {places[key]:,} for {words}" for key, words in PLACES.items() if places[key]]
+    counts = result.statuses[language]
+    lines.append(f"    {_count(counts.total(), 'error message')}{':' if counts.total() else '.'}")
+    lines += [f"        {counts[key]:,} {words}" for key, words in STATUSES.items() if counts[key]]
     return [*lines, ""]
 
 
@@ -108,16 +214,17 @@ def _platforms(result: ScanResult, language: str) -> list[str]:
     return [name for name in result.frameworks if PLATFORM_LANGUAGE[name] == language]
 
 
-def _severities(findings: list[Finding]) -> str:
+def _problems(findings: list[Finding], known: int) -> str:
+    """How many there are. `known` is the number that a baseline holds back."""
+    if not findings:
+        return "No new problems found." if known else "No problems found."
     counts = Counter(f.severity for f in findings)
-    return ", ".join(f"{counts[s]} {s}" for s in reversed(SEVERITIES))
+    each = join([f"{counts[s]:,} {LEVELS[s][0].lower()}" for s in reversed(SEVERITIES) if counts[s]], "and")
+    return f"{_count(len(findings), 'new problem' if known else 'problem')} found: {each}."
 
 
-def _statuses(counts: Counter) -> str:
-    return (
-        f"{counts.total()} ({counts[GOOD]} good, {counts[PROBLEM]} with a problem, "
-        f"{counts[NOT_JUDGED]} not judged)"
-    )
+def _count(number: int, what: str) -> str:
+    return f"{number:,} {what}" if number == 1 else f"{number:,} {what}s"
 
 
 def _files(count: int, language: str = "") -> str:
@@ -138,7 +245,7 @@ def _message_list(messages: list[MessageEntry]) -> list[str]:
             path = message.path
             lines.append(f"  {clean(path)}")
         text = f'"{clean(message.text)}"' if message.text else f"({message.reason or 'no text'})"
-        lines.append(f"    {message.line}  {message.status}  {clean(message.call, 80)}  {text}")
+        lines.append(f"    line {message.line}, {STATUSES[message.status]}: {clean(message.call, 80)}  {text}")
     return [*lines, ""] if messages else []
 
 
@@ -160,6 +267,11 @@ def as_json(result: ScanResult, findings: list[Finding], known: int, all_message
         {
             "format_version": FORMAT_VERSION,
             "findings": [asdict(f) for f in findings],
+            # What each kind of finding is, said once.
+            "rules": {
+                rule: {"title": title, "meaning": meaning}
+                for rule, (title, meaning) in RULES.items() if any(f.rule == rule for f in findings)
+            },
             "in_baseline": known,
             "reported_at": [asdict(p) for p in result.places],
             **({"messages": [asdict(m) for m in result.messages]} if all_messages else {}),

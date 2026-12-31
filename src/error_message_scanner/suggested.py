@@ -204,6 +204,8 @@ def _cause(handler: Handler | None, language: str) -> str:
         (n for n in handler.error_names if len(n) <= MAX_NAME and NAME.fullmatch(n)),
         key=lambda n: (not CAUGHT.fullmatch(n), n),
     )
+    if handler.caught in names:
+        return "{" + handler.caught + ITS_TEXT.get(language, ".message") + "}"
     if not names:
         return ""
     return "{" + names[0] + (ITS_TEXT.get(language, ".message") if CAUGHT.fullmatch(names[0]) else "") + "}"

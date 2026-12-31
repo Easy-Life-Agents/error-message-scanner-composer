@@ -9,6 +9,7 @@ from tree_sitter import Node
 
 from ..model import CONSOLE, Function, Message, Suppression
 from ..rules import CallRule, Rules
+from ..words import NOT_CHECKED_COMMAND
 from .base import MAX_DEPTH, Above, Arguments, LanguagePack, State, line_of, text_of
 
 SPEAKS = {"echo", "printf", "print", "cat"}
@@ -242,10 +243,7 @@ class ShellPack(LanguagePack):
             return
         state.facts.suppressions.append(
             Suppression(
-                line_of(node), text_of(shown), state.function,
-                "What this command says when it fails is thrown away, and nothing checks whether it worked.",
-                "Let its error text through, or check it and say what failed, or add a comment: "
-                "# error-scan: ok <reason>",
+                line_of(node), text_of(shown), state.function, NOT_CHECKED_COMMAND
             )
         )
 

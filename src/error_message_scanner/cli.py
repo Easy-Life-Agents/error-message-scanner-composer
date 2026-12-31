@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import signal
 import sys
 import threading
@@ -31,38 +32,64 @@ def _language(text: str) -> str:
     return names[text.lower()]
 
 
+class _Parser(argparse.ArgumentParser):
+    """Says what is wrong with a command in one sentence, without the list of all the options."""
+
+    def error(self, message: str) -> None:
+        if message.endswith("are required: path"):
+            message = "Say which folder or file to scan, for example: error-message-scanner src"
+        message = message.removeprefix("argument ")
+        message = message.replace("expected one argument", "a value has to follow this option")
+        message = output.clean(re.sub(r"^unrecognized arguments:", "Not an option of this scanner:", message), 400)
+        self.exit(2, f"{message}\nNothing was scanned. To see every option: error-message-scanner --help\n")
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="error-message-scanner",
         description="Finds hidden errors and vague error messages. The code is read and never run or changed.",
-        epilog="Exit codes: 0 nothing to fix, 1 findings at or above --fail-on, 2 the scan could not finish.",
+        epilog="When it ends, the exit code tells a build what happened. 0: nothing to fix. 1: there are problems, see "
+        "--fail-on. 2: not everything could be checked, and the report says why.",
     )
     parser.add_argument("path", type=Path, help="the folder or file to scan")
-    parser.add_argument("--format", choices=("text", "json"), default="text")
-    parser.add_argument("--where", action="store_true", help="also list every place an error is reported")
-    parser.add_argument("--all-messages", action="store_true", help="list every error message, good ones too")
+    parser.add_argument(
+        "--format", choices=("text", "json"), default="text",
+        help="text is for reading, and json is for another program (text)",
+    )
+    parser.add_argument("--where", action="store_true",
+        help="also list every place that reports an error, and who gets the message",
+   )
+    parser.add_argument("--all-messages", action="store_true", help="also list every error message, good ones too")
     parser.add_argument(
         "--language", type=_language, action="append", metavar="NAME",
         help="check only this language, such as PHP; may be repeated",
     )
     parser.add_argument(
-        "--limit", type=_count, default=50, help="findings to show as text for each language, 0 for all (50)"
+        "--limit", type=_count, default=50, help="how many problems to show for each language, 0 for all (50)"
     )
     parser.add_argument(
         "--exclude", action="append", default=[], metavar="PATTERN",
         help="leave out paths matching this pattern, such as 'tests' or '*/test_*.py'; may be repeated",
     )
-    parser.add_argument("--baseline", type=Path, metavar="FILE", help="show only findings not in this file")
-    parser.add_argument("--write-baseline", type=Path, metavar="FILE", help="record today's findings and stop")
     parser.add_argument(
-        "--fail-on", choices=(*SEVERITIES, "never"), default="medium", help="exit with 1 from here up (medium)"
+        "--baseline", type=Path, metavar="FILE", help="show only the problems that are not in this file"
     )
     parser.add_argument(
-        "--allow-partial", action="store_true", help="do not exit with 2 for files whose syntax was not understood"
+        "--write-baseline", type=Path, metavar="FILE",
+        help="save the problems of today in this file, so that --baseline can leave them out later",
+    )
+    parser.add_argument(
+        "--fail-on", choices=(*SEVERITIES, "never"), default="medium",
+        help="how bad a problem has to be for exit code 1: low is minor, medium is important, high is serious (medium)",
+    )
+    parser.add_argument(
+        "--allow-partial", action="store_true",
+        help="do not give exit code 2 for a file with code this scanner could not understand",
     )
     parser.add_argument(
         "--time-limit", type=_count, default=MAX_SCAN_SECONDS, metavar="SECONDS",
-        help=f"stop after this long and name the files not reached, 0 for no limit ({MAX_SCAN_SECONDS})",
+        help="stop after this many seconds and name the files not reached, 0 for no limit "
+        f"({MAX_SCAN_SECONDS})",
     )
     parser.add_argument("--version", action="version", version=__version__)
     return parser
@@ -173,15 +200,20 @@ def _main(argv: list[str] | None) -> int:
         if options.write_baseline:
             baseline.write(options.write_baseline, result.findings, options.path)
             written = _write(
-                f"Recorded {len(result.findings)} findings in {output.clean(str(options.write_baseline))}.\n"
+                f"Saved the problems of today, {len(result.findings):,} in all, in "
+                f"{output.clean(str(options.write_baseline))}.\nFrom now on, add --baseline with that file to see only "
+                "new ones.\n"
             )
             for problem in result.problems:
                 print(f"NOT CHECKED: {output.clean(problem)}", file=sys.stderr)
             for path in result.partly_read:
                 shown = output.clean(path)
-                print(f"Read only in part, the syntax was not understood or nests too deep: {shown}", file=sys.stderr)
+                print(f"NOT FULLY CHECKED: {shown} has code this scanner could not understand.", file=sys.stderr)
             if result.nothing_read:
-                print("No code was checked: none of it is in a language asked for and read here.", file=sys.stderr)
+                print(
+                    "No code was checked: none of it is in a language this scanner reads and was asked for.",
+                    file=sys.stderr,
+                )
             return 2 if unfinished(result) or not written else 0
     except baseline.BaselineError as error:
         print(error, file=sys.stderr)
@@ -192,6 +224,8 @@ def _main(argv: list[str] | None) -> int:
         text = output.as_json(result, new, hidden, options.all_messages)
     else:
         text = output.as_text(result, new, hidden, options.limit, options.where, options.all_messages)
+        if unfinished(result):
+            text += "\nNot everything could be checked, so this ends with exit code 2. The lines above say why.\n"
     if not _write(text) or unfinished(result):
         return 2
     if options.fail_on == "never":

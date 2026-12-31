@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Sequence
 
 from .languages.follow import GIVEN_BY_CALLER, JUDGED_THERE, TWO_PLACES, WRITTEN_BY_CLASS
 from .model import GOOD, NOT_JUDGED, PROBLEM, FileFacts, Finding, Function, Handler, MessageEntry, Report
 from .scoring import POINTS, can_judge, missing_points, shows_raw_error
 from .suggested import better_message, message_for_catch
+from .words import left_out, lost_cause, shown_to_a_person, silent_catch, switched_off
 
 GENERIC_EXCEPTIONS = {"Exception", "BaseException", "RuntimeError", "ValueError", "TypeError", "ErrorException"}
 GENERIC_ERRORS = GENERIC_EXCEPTIONS | {
     "Error", "Throwable", "RuntimeException", "IllegalStateException", "IllegalArgumentException"
 }
-IN_A_VARIABLE = "Its text is held in a variable or made by another call."
+IN_A_VARIABLE = "Its text comes from a variable or another call, so it cannot be read here."
 NOT_READ = {IN_A_VARIABLE, GIVEN_BY_CALLER, WRITTEN_BY_CLASS}
 ACCEPTED = "A comment in the code gives a reason for it."
 
@@ -60,28 +60,26 @@ def find(path: str, facts: FileFacts, language: str = "") -> tuple[list[Finding]
         if _is_silent(handler):
             if handler.accepted or handler.line in facts.accepted:
                 continue
-            caught = "Every kind of error is" if handler.broad else "This error is"
+            better = message_for_catch(handler, language)
+            problem, suggestion = silent_catch(handler.broad, language, better, handler.source)
             add(
                 "silent-catch", "high" if handler.broad else "medium", *where,
-                f"{caught} caught here and nothing is reported.",
-                suggestion="Log it with its cause, pass it on, or add a comment: error-scan: ok <reason>",
-                suggested_message=message_for_catch(handler, language),
+                problem, suggestion=suggestion, suggested_message=better,
             )
         elif not any(r.has_cause for r in handler.reports):
+            problem, suggestion = lost_cause(language, handler.caught, handler.source)
             for line, source in handler.unchained:
                 add(
                     "lost-cause",
                     # Python only drops the cause when told to with `from None`.
                     "medium" if language == "Python" else "high",
-                    line, source, handler.function,
-                    "A new error is raised here and the one that caused it is dropped.",
-                    suggestion="Pass the caught error along as the cause of the new one.",
+                    line, source, handler.function, problem, suggestion=suggestion,
                 )
 
     for hidden in facts.suppressions:
+        problem, suggestion = hidden.words or switched_off(language, hidden.source)
         add(
-            "suppressed-error", "medium", hidden.line, hidden.source, hidden.function, hidden.problem,
-            suggestion=hidden.suggestion,
+            "suppressed-error", "medium", hidden.line, hidden.source, hidden.function, problem, suggestion=suggestion,
         )
 
     entries: list[tuple[MessageEntry, list[Finding]]] = []
@@ -132,8 +130,9 @@ def _judge(
         return None, report.reason, None, []
     if report.message is None and report.call.startswith("exit "):
         finding = add(
-            "no-message", "medium", *where, f"The script stops here with code {report.call[5:]} and says nothing.",
-            suggestion="Say what was wrong and what to do next, on the error output, before the exit.",
+            "no-message", "medium", *where, f"The script stops here with code {report.call[5:]} and says nothing. "
+            "Whoever runs it cannot see why.",
+            suggestion="Before this line, write what was wrong and what to do next to the error output (`>&2`).",
             goes_to=report.goes_to, score=0,
         )
         return finding, None if finding else ACCEPTED, 0, []
@@ -141,24 +140,27 @@ def _judge(
         raised = report.call.rpartition(" ")[2]
         if report.scored and report.call.startswith(("raise ", "throw ", "new ")):
             if raised not in generic:
-                return None, "It has no text, only the name of its type.", None, []
+                return None, "It has no text of its own, only the name of the error.", None, []
             better = better_message(report, language)
             finding = add(
-                "no-message", "medium", *where, f"{raised} is raised with no message.",
-                suggestion=better or f"Say {_join(POINTS, 'and')}.", suggested_message=better,
+                "no-message", "medium", *where,
+                f"An error is raised here without a message. Whoever gets it only sees the name {raised}, and not what "
+                "went wrong.",
+                suggestion=better or f"Add a message that says {left_out(POINTS, 'and')}.", suggested_message=better,
                 goes_to=report.goes_to, score=0,
             )
             return finding, None if finding else ACCEPTED, 0, []
-        return None, "Its text is not in this call.", None, []
+        return None, "Its text is not written in this call.", None, []
     if not report.scored:
-        return None, "Its text is only part of what is reported.", None, []
+        return None, "This text is only a part of the whole message.", None, []
     if shows_raw_error(report):
         technical = any(h.technical for h in report.handler.chain())
         better = better_message(report, language)
         finding = add(
             "raw-error-on-screen", "medium" if technical else "low", *where,
-            "The text of a caught error is shown to a person as it is.",
-            suggestion=better or "Say what failed and what to do next in plain words, and put the cause in the log.",
+            "The text of the caught error is shown to the person using the program. It is written for "
+            "programmers: that person cannot tell what to do, and it can give away details such as names of files.",
+            suggestion=shown_to_a_person(better, report.handler.is_logged),
             suggested_message=better, goes_to=report.goes_to,
         )
         return finding, None if finding else ACCEPTED, None, []
@@ -171,15 +173,11 @@ def _judge(
     better = better_message(report, language)
     finding = add(
         "vague-message" if score <= 1 else "weak-message", "medium" if score <= 1 else "low", *where,
-        f'"{report.message.text.strip()[:MAX_SHOWN]}" does not say {_join(missing)}.',
-        suggestion=better or f"Say {_join(missing, 'and')}.", suggested_message=better,
+        f'The message is "{report.message.text.strip()[:MAX_SHOWN]}". It does not say {left_out(missing)}.',
+        suggestion=better or f"Say {left_out(missing, 'and')}.", suggested_message=better,
         goes_to=report.goes_to, score=score, missing=missing,
     )
     return finding, None if finding else ACCEPTED, score, missing
-
-
-def _join(parts: Sequence[str], last: str = "or") -> str:
-    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + f" {last} " + parts[-1]
 
 
 def _add_fingerprints(items: list[Finding] | list[MessageEntry], elsewhere: dict[int, str]) -> None:

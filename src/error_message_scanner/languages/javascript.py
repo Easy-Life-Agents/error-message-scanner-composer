@@ -277,6 +277,8 @@ class JavaScriptPack(CurlyPack):
             broad=True,
             empty=block and all(c.type in IDLE for c in statements),
             error_names=set(self._names(caught)),
+            # `catch ({ code })` takes the error apart and has no name for it.
+            caught="" if text_of(caught).startswith(("{", "[")) else None,
             first_statement=self.first_line(statements),
             body_start=body.start_byte if body is not None else node.end_byte,
         )

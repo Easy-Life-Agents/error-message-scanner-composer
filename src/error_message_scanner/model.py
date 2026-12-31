@@ -22,7 +22,7 @@ SEVERITIES = ("low", "medium", "high")
 
 # What one file may add to a report, in characters, and what each record costs beside its source.
 MAX_KEPT = 10_000_000
-RECORD_SIZE = 300
+RECORD_SIZE = 700
 # A longer name is not one that a person wrote.
 MAX_NAME = 200
 
@@ -107,6 +107,12 @@ class Handler:
     body_start: int = 0
     accepted: bool = False
     parent: Handler | None = None
+    # The name the catch itself gives the error, or an empty text. `error_names` gets others later.
+    caught: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.caught is None:
+            self.caught = next(iter(self.error_names)) if len(self.error_names) == 1 else ""
 
     @cached_property
     def is_logged(self) -> bool:
@@ -159,8 +165,8 @@ class Suppression:
     line: int
     source: str
     function: Function | None
-    problem: str = "Any error from this call is hidden."
-    suggestion: str = "Check the result and report a failure, or add a comment: error-scan: ok <reason>"
+    # What is wrong and the ways to fix it, for one that is not the usual kind of its language.
+    words: tuple[str, str] | None = None
 
 
 GOOD = "good"
