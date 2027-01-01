@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
+from itertools import chain, islice
 
 import tree_sitter_php
-from tree_sitter import Node
+from tree_sitter import Node, Parser, Tree
 
 from ..model import MAX_NAME, SCREEN, FileFacts, Function, Handler, Message
 from ..rules import CallRule, Rules
@@ -21,6 +22,7 @@ from .base import (
     class_name,
     line_of,
     mentions,
+    parse_without,
     receiver_of,
     text_of,
 )
@@ -40,6 +42,11 @@ CALLS = {
     "function_call_expression": None,
 }
 
+# Good PHP that the parser does not know: a constant named STATIC, and a null character in a text. It reads the code
+# without the letters found here, which leaves a name such as `SC`.
+MAX_CUTS = 5_000
+NOT_KNOWN = re.compile(rb"(?<=const s)tati(?=c\s*=)", re.IGNORECASE)
+NULLS = re.compile(rb"\0++")
 # What stands between the parts of a page.
 CODE = re.compile(r"<\?.*?(?:\?>|\Z)", re.DOTALL)
 
@@ -69,6 +76,11 @@ class PhpPack(LanguagePack):
 
     def grammar(self, extension: str = "") -> object:
         return tree_sitter_php.language_php()
+
+    def parse(self, parser: Parser, source: bytes) -> Tree:
+        # Each null character left in makes the parser slower than one passed over, so these have no limit.
+        found = chain(NULLS.finditer(source), islice(NOT_KNOWN.finditer(source), MAX_CUTS))
+        return parse_without(parser, source, sorted(one.span() for one in found))
 
     def read(self, source: bytes, rules: Rules, extension: str = "") -> FileFacts:
         facts = super().read(source, rules, extension)
@@ -212,6 +224,11 @@ class PhpPack(LanguagePack):
         if at is None or len(arguments.positional) <= at:
             return None
         return [arguments.positional[at]], self.telling_values(arguments.positional[at + 1 :])
+
+    def called(self, node: Node) -> tuple[str, str, int] | None:
+        if node.type not in CALLS:
+            return None
+        return *self._split(node), len(self._arguments(node.child_by_field_name("arguments")).positional)
 
     def reference(self, node: Node) -> tuple[str, str] | None:
         if node.type in ("variable_name", "name", "qualified_name"):

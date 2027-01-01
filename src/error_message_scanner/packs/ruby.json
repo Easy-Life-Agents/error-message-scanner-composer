@@ -1,0 +1,23 @@
+{
+  "calls": [
+    {"names": ["error", "fatal", "warn", "unknown"], "receiver": "((^|[^A-Za-z])([Ll]og|LOG)|[a-z0-9]Log|(?i:(?<!b)logger|(?<!b)logging))(\\(.*\\))?$", "goes_to": "log", "keyword": "message"},
+    {"names": ["info", "debug", "trace"], "receiver": "((^|[^A-Za-z])([Ll]og|LOG)|[a-z0-9]Log|(?i:(?<!b)logger|(?<!b)logging))(\\(.*\\))?$", "goes_to": "log", "scored": false, "keyword": "message"},
+    {"names": ["capture_message"], "receiver": "^(Sentry|Raven)$", "goes_to": "log", "text_only": true},
+    {"names": ["error", "critical"], "receiver": "^Rollbar$", "goes_to": "log", "text_only": true},
+    {"names": ["puts", "print", "write", "printf", "<<"], "receiver": "^(\\$stderr|STDERR|@?std_?err)$", "goes_to": "console", "text_only": true},
+    {"names": ["warn"], "receiver": "", "goes_to": "console", "text_only": true},
+    {"names": ["warn"], "receiver": "^Kernel$", "goes_to": "console", "text_only": true},
+    {"names": ["puts", "print", "printf"], "receiver": "^(\\$stdout|STDOUT)?$", "goes_to": "console", "in_catch": true, "text_only": true},
+    {"names": ["abort"], "receiver": "^(Kernel)?$", "goes_to": "screen", "text_only": true},
+    {"names": ["say_error"], "goes_to": "console", "text_only": true},
+    {"names": ["user_error!", "crash!", "build_failure!", "shell_error!", "test_failure!", "abort_with_message!"], "receiver": "(^|::)UI$", "goes_to": "screen", "text_only": true},
+    {"names": ["error"], "receiver": "(^|::)(UI|shell|ui)$", "goes_to": "console", "text_only": true},
+    {"names": ["halt"], "receiver": "", "goes_to": "screen", "message": 1, "text_only": true},
+    {"names": ["error"], "receiver": "", "goes_to": "console", "text_only": true},
+    {"names": ["flunk"], "receiver": "", "goes_to": "caller", "text_only": true}
+  ],
+  "exceptions": [
+    {"names": ["RoutingError"], "goes_to": "caller", "scored": false}
+  ],
+  "wrappers": {"_": 0, "gettext": 0, "format": 0, "sprintf": 0, "raw": 0, "h": 0}
+}

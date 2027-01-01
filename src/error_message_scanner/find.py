@@ -2,25 +2,31 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import os
 import re
 import time
 from bisect import bisect_left, bisect_right
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .model import Finding, MessageEntry
-from .scan import MAX_FOUND, FileResult, Job, ScanResult, callers, family_of
+from .model import Finding, MessageEntry, Told
+from .scan import MAX_FOUND, FileResult, Job, ScanResult, callers, comments, family_of
 from .search import EXACT, MOST, PLACE, Search, same_file
 
 # What an item can be: an error message, another text, code with a problem and no message, or only a line of code.
 MESSAGE, TEXT, PROBLEM, LINE = "message", "text", "problem", "place"
+ERRORS = {MESSAGE, PROBLEM}
 # How many things may be looked for in one go.
 MOST_LOOKED_FOR = 100
 CALLERS_SHOWN = 20
+# Callers whose comments are given, the nearest ones that have any.
+CALLERS_TOLD = 2
+# Callers that are looked at for that.
+CALLERS_ASKED = 5
 # A name that is called more often than this is not that of one function, so only its own file is looked through.
 MANY_CALLS = 100
 # Every class has one, so its name says nothing about who calls it.
@@ -42,6 +48,20 @@ class Caller:
     path: str
     line: int
     function: str
+
+
+@dataclass(frozen=True)
+class Comment:
+    """What a comment in the code says about the function or class around a place, or around a call to it."""
+
+    kind: str
+    name: str
+    text: str
+    folder: str
+    path: str
+    line: int
+    # True for the code that calls the function, false for the place itself.
+    calls_it: bool
 
 
 class Covered:
@@ -88,6 +108,7 @@ class Found:
     findings: list[Finding] = field(default_factory=list)
     called_from: list[Caller] = field(default_factory=list)
     called_from_more: int = 0
+    comments: list[Comment] = field(default_factory=list)
 
     @property
     def order(self) -> tuple:
@@ -192,6 +213,7 @@ def look(
             place = number - len(texts)
             answer.notes[number] = NOT_FOUND if place < 0 else _why_no_line(number, places[place], searches, results)
     _add_callers(answer, until)
+    _add_comments(answer, until)
     return answer
 
 
@@ -301,6 +323,73 @@ def _add_callers(answer: Answer, until: float | None) -> None:
                 calls[family, name], one.folder, path, counts[family, name]
             )
         one.called_from, one.called_from_more = known[family, name, one.folder, path]
+
+
+def _asked(one: Found) -> list[Caller]:
+    """The callers that can tell what was happening. A test only tells that it tests this."""
+    used = [c for c in one.called_from if not TESTS.search(c.path) or TESTS.search(one.about.path)]
+    return used[:CALLERS_ASKED]
+
+
+def _add_comments(answer: Answer, until: float | None) -> None:
+    """Gives each item what the comments say about its function and class, and about those that call it."""
+    lines: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+    for one in answer.found:
+        lines[one.folder][one.about.path].add(one.about.line)
+        for call in _asked(one):
+            lines[call.folder][call.path].add(call.line)
+    told: dict[tuple[str, str], dict[int, dict[str, Told]]] = {}
+    for folder, result in zip(answer.folders, answer.results, strict=True):
+        wanted = {path: frozenset(some) for path, some in lines[folder].items()}
+        for file in comments(result.jobs, wanted, until):
+            told[folder, file.path] = _nearest(file.told, wanted[file.path])
+            if file.problem:
+                problem = f"The comments about these places could not be read in {file.problem}"
+                if problem not in answer.problems:
+                    answer.problems.append(problem)
+    for one in answer.found:
+        here = _comments_at(told, one.folder, one.about.path, one.about.line, False)
+        steps, callers_told = [here], 0
+        for call in _asked(one):
+            above = _comments_at(told, call.folder, call.path, call.line, True)
+            if any(replace(comment, calls_it=False) not in here and comment not in sum(steps, []) for comment in above):
+                # The nearest caller is the last one read before the place itself.
+                steps.insert(0, above)
+                callers_told += 1
+            if callers_told == CALLERS_TOLD:
+                break
+        own = {replace(comment, calls_it=True): comment for comment in here}
+        # A class they share is said once, before the first function in it.
+        one.comments = list(dict.fromkeys(own.get(comment, comment) for step in steps for comment in step))
+
+
+def _nearest(told: list[Told], lines: frozenset[int]) -> dict[int, dict[str, Told]]:
+    """The smallest class and the smallest function around each of these lines, of those that have a comment."""
+    found: dict[int, dict[str, Told]] = defaultdict(dict)
+    for kind in ("class", "function"):
+        rest = deque(sorted(enumerate(one for one in told if one.kind == kind), key=lambda one: one[1].first))
+        # The smallest stands first, and of two that are as large the last one.
+        begun: list[tuple[int, int, Told]] = []
+        for line in sorted(lines):
+            while rest and rest[0][1].first <= line:
+                number, one = rest.popleft()
+                heapq.heappush(begun, (one.last - one.first, -number, one))
+            while begun and begun[0][2].last < line:
+                heapq.heappop(begun)
+            if begun:
+                found[line][kind] = begun[0][2]
+    return found
+
+
+def _comments_at(
+    nearest: dict[tuple[str, str], dict[int, dict[str, Told]]], folder: str, path: str, line: int, calls_it: bool
+) -> list[Comment]:
+    """Those of the nearest class and the nearest function around a line that have a comment, the class first."""
+    around = nearest.get((folder, path), {}).get(line, {})
+    return [
+        Comment(kind, around[kind].name, around[kind].text, folder, path, around[kind].line, calls_it)
+        for kind in ("class", "function") if kind in around
+    ]
 
 
 def _callers_of(

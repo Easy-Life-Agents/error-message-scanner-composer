@@ -476,6 +476,9 @@ class Template:
         self.facts.handlers += found.handlers
         self.facts.accepted |= found.accepted
         self.facts.calls += found.calls
+        for told in found.told if self.stand is not None else ():
+            told.name, told.text = self.stand.plain(told.name), self._restore(told.text)
+        self.facts.told += found.told
         self.facts.around |= found.around
         self.facts.partly_read |= found.partly_read
         if self.stand is None:

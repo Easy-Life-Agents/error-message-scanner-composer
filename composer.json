@@ -1,9 +1,9 @@
 {
     "name": "easy-life-agents/error-message-scanner",
-    "description": "Finds hidden errors and vague error messages in PHP, Twig, JavaScript, TypeScript, Svelte, HTML, Python, Java and shell code.",
+    "description": "Finds hidden errors and vague error messages in PHP, Twig, JavaScript, TypeScript, Svelte, Vue, HTML, Python, Java, Kotlin, Ruby, C#, C++, C, Objective-C, Go, Rust, shell code and the YAML schema of Drupal.",
     "type": "drupal-library",
     "license": "GPL-2.0-or-later",
-    "keywords": ["error messages", "error handling", "exceptions", "logging", "debugging", "static analysis", "code quality", "linter", "drupal", "php", "twig", "javascript", "typescript", "python", "java", "dev"],
+    "keywords": ["error messages", "error handling", "exceptions", "logging", "debugging", "static analysis", "code quality", "linter", "drupal", "php", "twig", "javascript", "typescript", "vue", "python", "java", "kotlin", "ruby", "csharp", "cpp", "c", "objective-c", "go", "rust", "dev"],
     "homepage": "https://github.com/Easy-Life-Agents/error-message-scanner",
     "support": {
         "issues": "https://github.com/Easy-Life-Agents/error-message-scanner/issues",

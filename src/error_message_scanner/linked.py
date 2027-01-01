@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Container, Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import islice
 from pathlib import PurePosixPath
 
 from .rules import CallRule
 
 # Classes above each other that are looked through.
 MAX_PARENTS = 20
+# How many names of them are looked up. Those of a library are not found here.
+MAX_TRIED = 200
 # What one file may add to what is known about the whole scan, in names and in characters.
 MAX_LINKS = 20_000
 MAX_LINKED_IN_FILE = 2_000_000
@@ -23,14 +26,18 @@ MAX_STARS = 100
 MAX_WORK = 400_000
 # What a text takes beside its characters.
 TEXT_SIZE = 200
+# What stands behind the name of a function, where the texts it returns are kept beside those of constants.
+CALLED = "()"
 # What stands before the place of a function that is written inside another one.
 INSIDE = "@"
 # What joins the words of a namespace, in the languages where a file says its own.
-SIGNS = {"namespace": "\\", "package": "."}
+SIGNS = {"namespace": "\\", "package": ".", "using": ".", "include": ".", "constant": "."}
+# What stands behind a class when a name may as well belong to none, but to the namespace around it.
+OR_OUTSIDE = "?"
 CLASS_WORD = re.compile(r"[A-Z]\w*")
 # A short name for the folder with the code, such as `@/lib/errors`.
 ALIAS = re.compile(r"^(?:[@~#]/|\$(?=lib/))")
-SCRIPT_END = re.compile(r"\.(?:[mc]?[jt]sx?|svelte)$")
+SCRIPT_END = re.compile(r"\.(?:[mc]?[jt]sx?|svelte|vue)$")
 
 
 # The file, the class, the name and the number of parameters of a function.
@@ -50,6 +57,8 @@ class Written:
     judged: bool = False
     # True where a comment beside it gives a reason.
     accepted: bool = False
+    # True for one that a function gives back with values in it that may come from its caller.
+    needs_caller: bool = False
 
     @property
     def size(self) -> int:
@@ -126,6 +135,10 @@ class Links:
     functions: Counter[tuple[str, str, int | None]] = field(default_factory=Counter)
     # Each class with those it extends. None for a name used for two of them.
     classes: dict[str, tuple[str, ...] | None] = field(default_factory=dict)
+    # Those of them that say that other files hold a part of them too.
+    parts: set[str] = field(default_factory=set)
+    # Those whose body is in this file, where a method can be written outside of it.
+    whole: set[str] = field(default_factory=set)
     # The texts a constant or a property can hold, and whether those are all of them.
     texts: dict[tuple[str, str], tuple[tuple[Written, ...], bool]] = field(default_factory=dict)
     # Classes of errors that write their own text, with its line.
@@ -134,6 +147,8 @@ class Links:
     imports: dict[str, tuple[str, str]] = field(default_factory=dict)
     # The namespace or package the file says it is in.
     module: str = ""
+    # The namespace of each name that stands in another one than `module`, where a file has more than one.
+    modules: dict[str, str] = field(default_factory=dict)
     # The modules whose names it all hands on, as in `export * from './errors'`.
     stars: list[str] = field(default_factory=list)
     # The functions called here, as the owner, the name and the number of arguments where that counts.
@@ -143,11 +158,14 @@ class Links:
     raised: set[str] = field(default_factory=set)
     size: int = 0
 
+    def module_of(self, name: str) -> str:
+        return self.modules.get(name, self.module)
+
     def has_room(self, *names: str) -> bool:
         """Counts one more record. False when there is no room for it."""
         length = sum(map(len, names))
         entries = sum(map(len, (self.functions, self.classes, self.texts, self.imports, self.calls, self.asked)))
-        entries += len(self.stars)
+        entries += len(self.stars) + len(self.modules)
         if entries >= MAX_LINKS or self.size + length > MAX_LINKED_IN_FILE:
             return False
         self.size += length + 50
@@ -161,8 +179,11 @@ class Known:
     a library that was not scanned, or that two files define, ends the search.
 
     `finds_by` says how a file names another: by its `path` with dots, as a
-    `module` where a single word is a library, or by the `namespace` or the
-    `package` written in it. `above` is the folder that was scanned.
+    `module` where a single word is a library, by the `namespace` or the
+    `package` written in it, by the `folder` it is in, or by those it says are in
+    `using`. In Ruby a `constant` is looked for in the modules around the code, and
+    a class can be opened again in any file. In C++ that is `include`, as only there a function or a constant can
+    stand in a namespace without a class. `above` is the folder that was scanned.
     """
 
     def __init__(self, finds_by: str = "path", above: str = "") -> None:
@@ -192,13 +213,16 @@ class Known:
     def add(self, path: str, links: Links) -> None:
         self._files[path] = links
         for name in links.classes:
-            self._classes.add(name, links.module, path)
+            self._classes.add(name, links.module_of(name), path)
         for owner, name, _ in links.functions:
             if not owner:
-                self._functions.add(name, links.module, path)
+                self._functions.add(name, links.module_of(name), path)
+            elif self.finds_by == "folder":
+                # A method can stand in another file than its type.
+                self._functions.add(f"{owner}.{name}", links.module, path)
         for owner, name in links.texts:
             if not owner:
-                self._constants.add(name, links.module, path)
+                self._constants.add(name, links.module_of(name), path)
         self._renamed.update(name for name, (_, original) in links.imports.items() if name != original)
         short = module_path(path)
         self._by_path[short].append(path)
@@ -244,6 +268,8 @@ class Known:
             return path, name
         if self.finds_by in SIGNS:
             return self._in_namespace(table, name, path)
+        if self.finds_by == "folder":
+            return self._in_folder(table, name, path)
         if "." in name:
             head, _, name = name.rpartition(".")
             module = self._module(head, path)
@@ -252,11 +278,30 @@ class Known:
             name = original if original != "default" else name
         return self._handed_on(table, name, module, path) if module else None
 
+    def _in_folder(self, table: Table, name: str, path: str) -> tuple[str, str] | None:
+        """The same where all files of a folder know each other, and others are brought in by the end of their path."""
+        links = self._files.get(path)
+        if links is None:
+            return None
+        head, _, last = name.rpartition(".")
+        if head not in links.imports:
+            return self._one(table.within(links.module, name), last)
+        words = links.imports[head][0].split("/")
+        self._spend(len(words))
+        # A library is brought in by its whole path, as in `log`.
+        for start in range(1, len(words)):
+            found = table.within("/".join(words[start:]), last)
+            if found:
+                return self._one(found, last)
+        return None
+
     def _in_namespace(self, table: Table, name: str, path: str) -> tuple[str, str] | None:
         """The same where a file says its namespace, and the others in it need not be named."""
         sign, links = SIGNS[self.finds_by], self._files.get(path)
         if links is None:
             return None
+        if self.finds_by in ("using", "include", "constant"):
+            return self._in_use(table, name, links)
         head, _, rest = name.partition(sign)
         plain = False
         if not head:
@@ -275,7 +320,47 @@ class Known:
         if not found and self.finds_by == "package":
             # A class inside another one.
             found = table.within(without_classes(module), last)
+            if not found and plain:
+                # `import shop.texts.*`
+                self._spend(len(links.stars))
+                found = list(dict.fromkeys(path for star in links.stars for path in table.within(star, last)))
         return self._one(found, last)
+
+    def _in_use(self, table: Table, name: str, links: Links) -> tuple[str, str] | None:
+        """The same where a file names whole namespaces: first its own and those around it, then the others."""
+        head, _, rest = name.partition(".")
+        if head in links.imports:
+            name = ".".join(part for part in (*links.imports[head], rest) if part)
+        before, _, last = name.rpartition(".")
+        words = links.module.split(".") if links.module else []
+        self._spend(len(words) + len(links.stars))
+        for end in range(len(words), -1, -1):
+            found = table.within(".".join(part for part in (*words[:end], before) if part), last)
+            if found:
+                return self._whole(table, found, last) or self._one(found, last)
+        found = [path for star in links.stars for path in table.within(f"{star}.{before}".rstrip("."), last)]
+        return self._whole(table, found, last) or self._one(list(dict.fromkeys(found)), last)
+
+    def _whole(self, table: Table, found: list[str], name: str) -> tuple[str, str] | None:
+        """One of the files that hold a part of the same class."""
+        files = [self._files[path] for path in found]
+        same = table is self._classes and all(name in one.parts for one in files)
+        if not same or len({one.module_of(name) for one in files}) != 1 or sum(name in one.whole for one in files) > 1:
+            return None
+        return found[0], name
+
+    def _parts(self, found: tuple[str, str]) -> list[tuple[str, str]]:
+        """A class with the other files that hold a part of it."""
+        home, name = found
+        links = self._files[home]
+        if name not in links.parts:
+            return [found]
+        others = [path for path in self._classes.within(links.module_of(name), name) if path != home]
+        self._spend(len(others))
+        if sum(name in self._files[path].whole for path in (home, *others)) > 1:
+            # Two classes of one name, and nothing says whose part is whose.
+            return [found]
+        return [found, *((path, name) for path in others if name in self._files[path].parts)]
 
     def _one(self, found: Sequence[str], name: str) -> tuple[str, str] | None:
         """The only file found. With more than one, nobody can say here which is meant."""
@@ -375,15 +460,48 @@ class Known:
 
     def _parents(self, name: str, path: str) -> Iterator[tuple[str, str]]:
         """A class and those it extends, as far as this scan knows them."""
+        if self.finds_by == "constant":
+            yield from self._mixed(name, path)
+            return
         found = self._home(name, path)
         for _ in range(MAX_PARENTS):
             if found is None:
                 return
-            yield found
-            parents = self._files[found[0]].classes[found[1]]
+            parts = self._parts(found)
+            yield from parts
+            # Only one part of a class has to name the one it extends.
+            above = ((home, self._files[home].classes[name]) for home, name in parts)
+            home, parents = next(((home, known) for home, known in above if known), ("", ()))
             if len(parents) != 1:
                 return
-            found = self._home(parents[0], found[0])
+            found = self._home(parents[0], home)
+
+    def _mixed(self, name: str, path: str) -> Iterator[tuple[str, str]]:
+        """The same in Ruby, where a class also gets what is in the modules it includes."""
+        waiting, seen, tried = deque([(name, path)]), set(), 0
+        while waiting and len(seen) < MAX_PARENTS and tried < MAX_TRIED:
+            name, path = waiting.popleft()
+            tried += 1
+            found = self._home(name, path)
+            if found is None:
+                continue
+            whole = self._files[found[0]].module_of(found[1]), found[1]
+            if whole in seen:
+                continue
+            seen.add(whole)
+            parts = self._parts(found)
+            yield from parts
+            self._spend(len(parts))
+            # Many files can add to one class, and each can name thousands of modules.
+            more = ((parent, home) for home, name in parts for parent in self._files[home].classes[name] or ())
+            waiting.extend(islice(more, MAX_TRIED - tried))
+
+    def _around(self, name: str, path: str) -> Iterator[tuple[str, str]]:
+        """The modules around a class in Ruby, whose constants it can use by their own name."""
+        links = self._files.get(path)
+        for module in reversed(links.module_of(name).split(".") if links is not None else ()):
+            if module in links.classes:
+                yield from self._parts((path, module))
 
     # What it stands for.
 
@@ -400,14 +518,17 @@ class Known:
         elif not owner:
             home = self._find(self._functions, name, path)
             found = (home[0], "", home[1]) if home is not None else None
+        elif self.finds_by == "folder":
+            home = self._find(self._functions, f"{owner}.{name}", path)
+            outside = owner in self._imports(path)
+            found = (home[0], "" if outside else owner, name) if home is not None else None
         else:
-            for home, parent in self._parents(owner, path):
+            for home, parent in self._parents(owner.removesuffix(OR_OUTSIDE), path):
                 if (parent, name, arity) in self._files[home].functions:
                     found = home, parent, name
                     break
             else:
-                module = self._module(owner, path)
-                home = self._handed_on(self._functions, name, module, path) if module else None
+                home = self._outside(self._functions, owner, name, path)
                 found = (home[0], "", home[1]) if home is not None else None
         if found is None or found[0] not in self._files:
             return None
@@ -421,7 +542,7 @@ class Known:
         if key is not None or not self._either:
             return self._passed_on.get(key) if key is not None else None
         # Each of them may be the one called.
-        last = re.split(r"[.\\]", owner)[-1]
+        last = re.split(r"[.\\]", owner.removesuffix(OR_OUTSIDE))[-1]
         found = [
             self._passed_on.get((home, "", known, arity)) or self._passed_on.get((home, last, name, arity))
             for home, known in self._either
@@ -448,17 +569,40 @@ class Known:
         return bool(self._either)
 
     def texts(self, path: str, owner: str, name: str) -> tuple[tuple[Written, ...], bool] | None:
-        """The texts a constant or a property can hold, and whether those are all. None when it is not known."""
+        """The texts a constant or a property can hold, and whether those are all. None when it is not known.
+
+        The same for what a function returns, when `name` ends in `CALLED`.
+        """
         self._either = []
+        bare = name.removesuffix(CALLED)
+        sign = name[len(bare) :]
+        table = self._functions if sign else self._constants
         if not owner:
-            home = self._find(self._constants, name, path)
-            return self._at(home[0], "", home[1], path) if home is not None else None
-        for home, parent in self._parents(owner, path):
+            return self._alone(self._find(table, bare, path), sign, path)
+        for home, parent in self._parents(owner.removesuffix(OR_OUTSIDE), path):
             if (parent, name) in self._files[home].texts:
                 return self._at(home, parent, name, path)
+        if self.finds_by == "constant" and owner.endswith(OR_OUTSIDE) and not sign:
+            for home, parent in self._around(owner.removesuffix(OR_OUTSIDE), path):
+                if (parent, name) in self._files[home].texts:
+                    return self._at(home, parent, name, path)
+        return self._alone(self._outside(table, owner, bare, path), sign, path)
+
+    def _outside(self, table: Table, owner: str, name: str, path: str) -> tuple[str, str] | None:
+        """A function or a constant that stands in no class: `owner` is then a module or a namespace."""
+        if self.finds_by in ("include", "package", "constant"):
+            # In Java everything stands in a class, and in Kotlin and Ruby it need not.
+            return self._find(table, name if owner.endswith(OR_OUTSIDE) else f"{owner}.{name}", path)
+        if self.finds_by == "folder":
+            return self._find(table, f"{owner}.{name}", path)
         module = self._module(owner, path)
-        home = self._handed_on(self._constants, name, module, path) if module else None
-        return self._at(home[0], "", home[1], path) if home is not None else None
+        return self._handed_on(table, name, module, path) if module else None
+
+    def _alone(self, home: tuple[str, str] | None, sign: str, path: str) -> tuple[tuple[Written, ...], bool] | None:
+        """The same for one that stands in no class."""
+        if home is None or ("", home[1] + sign) not in self._files[home[0]].texts:
+            return None
+        return self._at(home[0], "", home[1] + sign, path)
 
     def _at(self, home: str, owner: str, name: str, path: str) -> tuple[tuple[Written, ...], bool]:
         found, whole = self._files[home].texts[owner, name]
@@ -501,6 +645,8 @@ def module_path(path: str) -> str:
     """The path that names a file: without its extension, and that of the folder for an `index` or `__init__`."""
     short = without_extension(path)
     folder, _, last = short.rpartition("/")
+    if path.endswith(".rs") and last in ("mod", "lib", "main"):
+        return folder
     return folder if last in ("index", "__init__") else short
 
 

@@ -205,14 +205,18 @@ class Component(Template):
         spread = self.source[start:end].lstrip().startswith("...")
         return start, end, "f(" if spread else "(", ");"
 
+    def _code(self, start: int, end: int) -> str:
+        """The code of a script or a function as its language has it."""
+        return self.source[start:end]
+
     def _read_scripts(self, pack: JavaScriptPack, rules: Rules) -> None:
         """Reads the scripts and the functions in the markup in one go, each on its own lines."""
         code, line = [], 1
         scripts = [(self.original(start), self.original(end), "", ";") for start, end in self.scripts]
         for start, end, before, after in sorted(scripts + [self._as_statement(*place) for place in self.functions]):
-            first = self.line(start)
-            code.append("\n" * (first - line) + before + self.source[start:end] + after)
-            line = first + self.source.count("\n", start, end)
+            part = "\n" * (self.line(start) - line) + before + self._code(start, end) + after
+            code.append(part)
+            line += part.count("\n")
         if code:
             self._take_script(pack.read("".join(code).encode("utf-8", "replace"), rules))
 

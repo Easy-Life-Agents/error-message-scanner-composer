@@ -34,6 +34,15 @@ STEP = re.compile(
     r"has to be|need to|have to)\b(?!\s+(failed|failure|error|was|is|could|did))",
     re.IGNORECASE,
 )
+# The last word of a value that holds why something failed, such as `$reason` or `curl_error($ch)`.
+WHY = frozenset(
+    "cause causes detail details err error errors exception explanation message messages msg reason reasons stderr "
+    "strerror why".split()
+)
+# Those that more often hold words written for a person than the text of the error itself.
+TOLD = frozenset("cause causes explanation reason reasons why".split())
+WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+CALL = re.compile(r"\([^()]*\)\s*$")
 # This many telling words make a full description, so it is not called causeless.
 FULL_DESCRIPTION = 4
 # Longer text is judged on its start, so an odd file cannot slow the scan down.
@@ -76,6 +85,14 @@ def _only_the_error(report: Report) -> bool:
     return bool(values) and all(mentions(v, error_names(report)) for v in values)
 
 
+def tells_why(value: str, names: frozenset[str] = WHY) -> bool:
+    """True for a value that is named after the cause it holds."""
+    value = value[-MAX_JUDGED:]
+    last = re.search(r"[\w$]+\s*$", CALL.sub("", value))
+    words = WORDS.findall(last[0]) if last else []
+    return bool(words) and words[-1].lower() in names
+
+
 def missing_from(literal: str, has_item: bool, has_cause: bool) -> list[str]:
     """What a text lacks. `literal` holds its words, without the values put into it."""
     literal = literal[:MAX_JUDGED]
@@ -98,7 +115,15 @@ def missing_points(report: Report) -> list[str]:
     has_item = any(not mentions(v, names) for v in report.message.values)
     # A person's message may leave the cause to a log line beside it.
     logged = report.goes_to == SCREEN and report.handler is not None and report.handler.is_logged
-    return missing_from(report.message.literal, has_item, report.has_cause or logged)
+    # The text of the error itself explains nothing to the person in front of a screen.
+    names = TOLD if report.goes_to == SCREEN else WHY
+    has_cause = report.has_cause or logged or any(tells_why(value, names) for value in report.message.values)
+    missing = missing_from(report.message.literal, has_item, has_cause)
+    # Each text that is put into it says something as well. Only what all of those lack is missing.
+    for filled in report.filled:
+        also = missing_from(filled.literal, has_item, has_cause)
+        missing = [point for point in missing if point in also]
+    return missing
 
 
 def shows_raw_error(report: Report) -> bool:

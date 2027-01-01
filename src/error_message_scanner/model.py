@@ -12,7 +12,7 @@ from .search import MOST, WORD, texts_on_line
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-    from .languages.follow import Held, Names
+    from .languages.follow import Held, Names, Valued
     from .search import Hit, Search
 
 LOG = "log"
@@ -79,8 +79,8 @@ class Function:
     parameters: list[str]
     # Where a caller puts each one, for those that have a place of their own.
     positions: dict[str, int | None] = field(default_factory=dict)
-    # How many it has, where two functions of one name are told apart by that.
-    arity: int | None = None
+    # How many a call can give it, where two functions of one name are told apart by that.
+    counts: tuple[int | None, ...] = (None,)
     node_id: int | None = None
 
     def __post_init__(self) -> None:
@@ -162,6 +162,19 @@ class Report:
     accepted: bool = False
     # The function that this call hands its text to, with its file.
     leads_to: Key | None = None
+    # The texts that its values can hold.
+    filled: list[Filled] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Filled:
+    """A text that a value in a message can hold. An empty path is the file of the message."""
+
+    value: str
+    text: str
+    literal: str
+    path: str
+    line: int
 
 
 @dataclass
@@ -206,6 +219,7 @@ class MessageEntry:
     passed_through: list[Step] = field(default_factory=list)
     other_ends: int = 0
     leads_to: Key | None = None
+    filled: list[Filled] = field(default_factory=list)
     # How it fits what somebody looks for. Not in a report as it is.
     hits: list[Hit] = field(default_factory=list)
 
@@ -231,6 +245,19 @@ class Call:
 
 
 @dataclass
+class Told:
+    """What the comment above a function or a class says. `first` to `last` are the lines of its code."""
+
+    first: int
+    last: int
+    kind: str
+    name: str
+    text: str
+    # Where the comment begins.
+    line: int
+
+
+@dataclass
 class FileFacts:
     handlers: list[Handler] = field(default_factory=list)
     reports: list[Report] = field(default_factory=list)
@@ -238,6 +265,8 @@ class FileFacts:
     # Lines that a comment giving a reason covers.
     accepted: set[int] = field(default_factory=set)
     partly_read: bool = False
+    # A program wrote this file, as it says itself.
+    by_program: bool = False
     # How much has been recorded, and whether that is all one file may add.
     kept: int = 0
     full: bool = False
@@ -248,10 +277,13 @@ class FileFacts:
     names: Names | None = None
     root: Node | None = None
     held: list[Held] = field(default_factory=list)
+    # The reports with values in their text, and the code that gives those.
+    valued: list[Valued] = field(default_factory=list)
     judged: set[tuple[str, str]] = field(default_factory=set)
     # Only filled when somebody looks for a text or a place.
     texts: list[PlainText] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
+    told: list[Told] = field(default_factory=list)
     # The innermost function around each line looked for.
     around: dict[int, str] = field(default_factory=dict)
     # How long all those texts are, and whether there was room for them.
@@ -319,3 +351,7 @@ class Finding:
     other_ends: int = 0
     # The function it is handed to first. Only until the way is known, and not in a report.
     leads_to: Key | None = None
+    # The texts that the values in the message can hold.
+    filled: list[Filled] = field(default_factory=list)
+    # The name it had when it was called vague. For a baseline written then, and not in a report.
+    vague_fingerprint: str = ""

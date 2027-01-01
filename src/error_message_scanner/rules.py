@@ -51,6 +51,8 @@ class CallRule:
     in_catch: bool = False
     name_is_enough: bool = False
     exact: bool = False
+    # True where another argument says what the error is about, as the name of a parameter does.
+    names_item: bool = False
 
     def matches(self, receiver: str, name: str, arguments: ArgumentsAfter) -> bool:
         if name not in self.names:
@@ -74,6 +76,8 @@ class Rules:
     # What somebody looks for, and the functions whose calls are asked for.
     search: Search | None = None
     calls_to: frozenset[str] = frozenset()
+    # Lines whose function and class are asked for, with the comments above those.
+    told_at: frozenset[int] = frozenset()
 
     def find_call(self, receiver: str, name: str, arguments: ArgumentsAfter) -> CallRule | None:
         return next((r for r in self.calls if r.matches(receiver, name, arguments)), None)
@@ -101,6 +105,8 @@ def _call_rule(entry: dict) -> CallRule:
         placeholders=entry.get("placeholders", False),
         in_catch=entry.get("in_catch", False),
         name_is_enough=entry.get("name_is_enough", False),
+        exact=entry.get("exact", False),
+        names_item=entry.get("names_item", False),
     )
 
 

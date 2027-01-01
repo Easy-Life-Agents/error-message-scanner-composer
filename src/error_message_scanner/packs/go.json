@@ -1,0 +1,22 @@
+{
+  "calls": [
+    {"names": ["Error", "Errorf", "Fatal", "Fatalf", "FailNow", "Fail", "Log", "Logf", "Skip", "Skipf"], "receiver": "^(t|b|tb|f|ts|T|s\\.T\\(\\)|suite\\.T\\(\\))$", "goes_to": "console", "scored": false},
+    {"names": ["New", "Errorf"], "receiver": "^(errors|xerrors|fmt|stderrors|goerrors|pkgerrors|eris)$", "goes_to": "caller", "text_only": true, "names_item": true},
+    {"names": ["Wrap", "Wrapf", "WithMessage", "WithMessagef"], "receiver": "^(errors|pkgerrors|eris)$", "goes_to": "caller", "message": 1, "has_cause": true, "text_only": true, "names_item": true},
+    {"names": ["Error", "Errorf"], "receiver": "^status$", "goes_to": "caller", "message": 1, "text_only": true, "names_item": true},
+    {"names": ["NewHTTPError", "NewError"], "receiver": "^(echo|fiber|huma)$", "goes_to": "screen", "message": 1, "text_only": true},
+    {"names": ["Error"], "receiver": "^http$", "goes_to": "screen", "message": 1, "text_only": true, "exact": true},
+    {"names": ["Error", "Errorf", "Errorln", "Errorw", "Warn", "Warnf", "Warnln", "Warnw", "Warning", "Warningf", "Warningln", "Fatal", "Fatalf", "Fatalln", "Fatalw", "Panic", "Panicf", "Panicln", "Panicw", "DPanic"], "receiver": "(?i)(^|[^a-z]|[a-z](?=L))(log|logger|logrus|klog|glog|slog|zap|sugar|lg|entry)(\\(\\))?(\\.(With\\w*|Named|Sugar|V|L|S)\\(.*\\))*$", "goes_to": "log", "text_only": true},
+    {"names": ["ErrorContext", "WarnContext", "Errorc", "ErrorCtx", "WarnCtx", "ErrorS", "ErrorDepth"], "receiver": "(?i)(^|[^a-z]|[a-z](?=L))(log|logger|slog|klog)(\\.(With\\w*|Named)\\(.*\\))*$", "goes_to": "log", "message": 1, "text_only": true},
+    {"names": ["Msg", "Msgf"], "receiver": "\\.(Error|Warn|Fatal|Panic)\\(\\)", "goes_to": "log", "text_only": true},
+    {"names": ["Log"], "receiver": "^level\\.(Error|Warn)\\(.*\\)$", "goes_to": "log", "message": 1, "text_only": true},
+    {"names": ["Print", "Printf", "Println"], "receiver": "(?i)(^|[^a-z]|[a-z](?=L))(log|logger|logrus|klog|glog)(\\.(With\\w*)\\(.*\\))*$", "goes_to": "log", "text_only": true},
+    {"names": ["Output"], "receiver": "^log$", "goes_to": "log", "message": 1, "text_only": true},
+    {"names": ["Info", "Infof", "Infoln", "Infow", "InfoContext", "Debug", "Debugf", "Debugln", "Debugw", "DebugContext", "Trace", "Tracef"], "receiver": "(?i)(^|[^a-z]|[a-z](?=L))(log|logger|logrus|klog|glog|slog|zap|sugar|lg|entry)(\\(\\))?(\\.(With\\w*|Named|Sugar|V|L|S)\\(.*\\))*$", "goes_to": "log", "scored": false},
+    {"names": ["Fprint", "Fprintf", "Fprintln", "WriteString"], "receiver": "^stderr$", "goes_to": "console", "text_only": true},
+    {"names": ["print", "println"], "receiver": "", "goes_to": "console", "text_only": true},
+    {"names": ["Print", "Printf", "Println"], "receiver": "^fmt$", "goes_to": "console", "in_catch": true, "text_only": true}
+  ],
+  "exceptions": [],
+  "wrappers": {"Sprintf": 0, "Sprint": 0, "Sprintln": 0, "T": 0, "Doc": 0, "Docf": 0, "TrimSpace": 0, "string": 0}
+}

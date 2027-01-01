@@ -1,0 +1,18 @@
+{
+  "calls": [
+    {"names": ["error!", "warn!", "critical!", "fatal!", "crit!", "error_span!", "error_once!", "warn_once!"], "goes_to": "log", "text_only": true},
+    {"names": ["info!", "debug!", "trace!", "notice!"], "goes_to": "log", "scored": false},
+    {"names": ["log!", "event!"], "goes_to": "log", "needs_level": true, "text_only": true},
+    {"names": ["eprintln!", "eprint!"], "goes_to": "console", "text_only": true},
+    {"names": ["writeln!", "write!"], "goes_to": "console", "message": 1, "text_only": true},
+    {"names": ["println!", "print!"], "goes_to": "console", "in_catch": true, "text_only": true},
+    {"names": ["anyhow!", "eyre!", "format_err!", "bail!", "miette!", "whatever!", "internal!", "compile_error!"], "goes_to": "caller", "text_only": true},
+    {"names": ["ensure!", "ensure_whatever!"], "goes_to": "caller", "message": 1, "text_only": true},
+    {"names": ["assert!", "debug_assert!"], "goes_to": "console", "message": 1, "text_only": true, "exact": true},
+    {"names": ["assert_eq!", "assert_ne!", "debug_assert_eq!", "debug_assert_ne!"], "goes_to": "console", "message": 2, "text_only": true, "exact": true, "has_cause": true},
+    {"names": ["unreachable!", "todo!", "unimplemented!"], "goes_to": "console", "scored": false, "listed": true, "text_only": true},
+    {"names": ["context", "wrap_err", "with_context", "wrap_err_with", "whatever_context", "with_whatever_context", "attach_printable"], "receiver": ".", "goes_to": "caller", "has_cause": true, "text_only": true, "exact": true}
+  ],
+  "exceptions": [],
+  "wrappers": {"format!": 0, "format_args!": 0, "concat!": 0, "String::from": 0, "Cow::from": 0, "Cow::Borrowed": 0, "Cow::Owned": 0, "Box::from": 0, "Some": 0, "indoc!": 0, "formatdoc!": 0, "gettext": 0, "tr!": 0}
+}

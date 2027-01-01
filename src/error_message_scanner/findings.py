@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import Counter
+from dataclasses import replace
 
 from .languages.follow import GIVEN_BY_CALLER, JUDGED_THERE, TWO_PLACES, WRITTEN_BY_CLASS
 from .model import CALLER, GOOD, NOT_JUDGED, PROBLEM, FileFacts, Finding, Function, Handler, MessageEntry, Report
 from .scoring import POINTS, can_judge, missing_points, shows_raw_error
 from .suggested import better_message, message_for_catch
-from .words import left_out, lost_cause, shown_to_a_person, silent_catch, switched_off
+from .words import left_out, lost_cause, shown_to_a_person, silent_catch, switched_off, thrown_again
 
 GENERIC_EXCEPTIONS = {"Exception", "BaseException", "RuntimeError", "ValueError", "TypeError", "ErrorException"}
 GENERIC_ERRORS = GENERIC_EXCEPTIONS | {
@@ -19,10 +21,21 @@ IN_A_VARIABLE = "Its text comes from a variable or another call, so it cannot be
 NOT_READ = {IN_A_VARIABLE, GIVEN_BY_CALLER, WRITTEN_BY_CLASS}
 ACCEPTED = "A comment in the code gives a reason for it."
 
+# `throw e;` in C# and C++, where `throw;` raises the same error again.
+THROWN_AGAIN = re.compile(r"throw\s+\w+\s*;?")
+
 # The most of a message that is repeated in a report.
 MAX_SHOWN = 2000
 # Languages whose plainest error is called Error and not Exception.
-NAMES_ERRORS = {"JavaScript", "TypeScript", "Java", "Twig", "HTML", "Svelte"}
+# The plainest errors of a language beside those that others have as well.
+ALSO_GENERIC = {"C#": {"ApplicationException", "SystemException", "InvalidOperationException"},
+                "C++": {"exception", "runtime_error", "logic_error"},
+                "Objective-C": {"NSError", "NSException"},
+                "Ruby": {"StandardError", "ArgumentError"},
+                "Rust": {"panic!"},
+                "Go": {"error"}}
+TO_ERRORS = {"C": "`stderr`", "Go": "`os.Stderr`", "Rust": "`eprintln!`"}
+NAMES_ERRORS = {"JavaScript", "TypeScript", "Java", "Kotlin", "Twig", "HTML", "Svelte", "Vue", "YAML"}
 
 
 def _is_silent(handler: Handler) -> bool:
@@ -69,11 +82,13 @@ def find(path: str, facts: FileFacts, language: str = "") -> tuple[list[Finding]
         elif not any(r.has_cause for r in handler.reports):
             problem, suggestion = lost_cause(language, handler.caught, handler.source)
             for line, source in handler.unchained:
+                again = language in ("C#", "C++") and THROWN_AGAIN.fullmatch(source)
+                said, how = thrown_again(language, source) if again else (problem, suggestion)
                 add(
                     "lost-cause",
-                    # Python only drops the cause when told to with `from None`.
-                    "medium" if language == "Python" else "high",
-                    line, source, handler.function, problem, suggestion=suggestion, goes_to=CALLER,
+                    # Python only drops the cause when told to with `from None`, and Ruby with `cause: nil`.
+                    "medium" if language in ("Python", "Ruby") or again else "high",
+                    line, source, handler.function, said, suggestion=how, goes_to=CALLER,
                 )
 
     for hidden in facts.suppressions:
@@ -87,10 +102,12 @@ def find(path: str, facts: FileFacts, language: str = "") -> tuple[list[Finding]
     elsewhere: dict[int, str] = {}
     dropped = {(f.line, f.source): f for f in findings if f.rule == "lost-cause"}
     generic = GENERIC_ERRORS if language in NAMES_ERRORS else GENERIC_EXCEPTIONS
+    generic = generic | ALSO_GENERIC.get(language, set())
     for report in facts.reports:
         written_path, written_line = report.written or ("", None)
         placed = {"written_path": written_path or path, "written_line": written_line} if written_line else {}
         placed["leads_to"] = report.leads_to
+        placed["filled"] = [replace(one, path=one.path or path) for one in report.filled]
 
         def judged(*given, add=add, placed=placed, accepted=report.accepted, **more) -> Finding | None:
             return add(*given, **more, **placed) if not accepted else None
@@ -134,9 +151,11 @@ def _judge(
         return None, report.reason, None, []
     if report.message is None and report.call.startswith("exit "):
         finding = add(
-            "no-message", "medium", *where, f"The script stops here with code {report.call[5:]} and says nothing. "
-            "Whoever runs it cannot see why.",
-            suggestion="Before this line, write what was wrong and what to do next to the error output (`>&2`).",
+            "no-message", "medium", *where,
+            f"The {'script' if language == 'Shell' else 'program'} stops here with code {report.call[5:]} and says "
+            "nothing. Whoever runs it cannot see why.",
+            suggestion="Before this line, write what was wrong and what to do next to the error output "
+            f"({TO_ERRORS.get(language, '`>&2`')}).",
             goes_to=report.goes_to, score=0,
         )
         return finding, None if finding else ACCEPTED, 0, []
@@ -191,6 +210,7 @@ def _add_fingerprints(items: list[Finding] | list[MessageEntry], elsewhere: dict
     """
     seen: Counter[str] = Counter()
     seen_without: Counter[str] = Counter()
+    seen_vague: Counter[str] = Counter()
 
     def name(key: str, seen: Counter[str]) -> str:
         seen[key] += 1
@@ -204,3 +224,7 @@ def _add_fingerprints(items: list[Finding] | list[MessageEntry], elsewhere: dict
             item.old_fingerprint = name(key, seen_without)
         text = elsewhere.get(id(item))
         item.fingerprint = name(f"{key}\0{text}" if text else key, seen)
+        if isinstance(item, Finding) and item.rule in ("vague-message", "weak-message"):
+            # What its values hold can be known later, and then it lacks less than it did.
+            key = "\0".join(("vague-message", item.path, item.function, source))
+            item.vague_fingerprint = name(f"{key}\0{text}" if text else key, seen_vague)

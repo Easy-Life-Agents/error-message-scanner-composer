@@ -22,8 +22,9 @@ from .files import first_bytes, itself, read_file, shown_name, walk
 from .findings import find
 from .kept import Kept
 from .languages import BY_EXTENSION, PACKS
+from .languages.yaml import is_schema
 from .linked import Known, Links, PassedOn, Step, TooMuchWork, Written
-from .model import NOT_JUDGED, Call, Finding, MessageEntry, PlainText
+from .model import NOT_JUDGED, Call, Filled, Finding, MessageEntry, PlainText, Told
 from .rules import load_rules
 from .search import LEAST_WORDS_PLAIN, MOST, PLACE, Hit, Search
 from .ways import Ways
@@ -36,16 +37,46 @@ SKIPPED_FOLDERS = {
 PACKAGE_NAMES = {"build", "contrib", "dist", "env", "vendor"}
 # Code this version has no pack for. Named in the report, never passed over.
 UNCHECKED = {
-    ".vue": "Vue", ".kt": "Kotlin", ".cs": "C#", ".go": "Go",
-    ".rb": "Ruby", ".rs": "Rust", ".swift": "Swift", ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++",
-    ".hpp": "C++", ".scala": "Scala", ".pl": "Perl", ".ps1": "PowerShell",
+    ".go": "Go",
+    ".erb": "ERB", ".haml": "Haml", ".slim": "Slim", ".swift": "Swift",
+    ".scala": "Scala", ".pl": "Perl", ".ps1": "PowerShell",
     ".dart": "Dart", ".lua": "Lua", ".groovy": "Groovy",
     ".ex": "Elixir", ".exs": "Elixir", ".erl": "Erlang", ".clj": "Clojure", ".fs": "F#", ".vb": "Visual Basic",
-    ".m": "Objective-C", ".mm": "Objective-C", ".r": "R", ".jl": "Julia", ".pyx": "Cython",
+    ".mm": "Objective-C++", ".r": "R", ".jl": "Julia", ".pyx": "Cython",
     ".zsh": "Zsh", ".psm1": "PowerShell", ".bat": "Batch", ".cmd": "Batch", ".sql": "SQL", ".asp": "ASP",
-    ".aspx": "ASP.NET", ".cshtml": "Razor", ".jsp": "JSP", ".cfm": "ColdFusion",
+    ".aspx": "ASP.NET", ".cshtml": "Razor", ".razor": "Razor", ".jsp": "JSP", ".cfm": "ColdFusion",
 }
 UNKNOWN = "unknown"
+# Files of code that are known by their name alone.
+BY_FILE_NAME = dict.fromkeys(
+    ("Rakefile", "Gemfile", "Capfile", "Vagrantfile", "Guardfile", "Fastfile", "Appfile", "Podfile", "Dangerfile",
+     "Brewfile", "Berksfile", "Thorfile"), "Ruby",
+)
+# C and C++ share this extension. In a file of its own, these words say that it is C++.
+HEADER = ".h"
+C, CPP, OBJECTIVE_C = "C", "C++", "Objective-C"
+# The mix of the last two, which no parser here reads.
+OBJECTIVE_CPP = "Objective-C++"
+# Files of MATLAB end in `.m` as well, and begin with a remark or a function.
+IN_MATLAB = re.compile(rb"\A(?:\xef\xbb\xbf)?\s*(?:%|function\b|classdef\b|clear\b|clc\b|close all\b)")
+IN_CPP = re.compile(
+    rb"^[ \t]*(?:class\s+\w++[^;()]{0,300}\{|namespace\b[^;{]{0,200}\{|template\s*<|(?:public|private|protected)\s*:"
+    rb"|using\s+(?:namespace\b|\w+\s*=|[\w:]+;))"
+    rb"|\bstd::|^#[ \t]*include[ \t]*<(?:string|vector|memory|map|iostream|stdexcept|functional)>", re.MULTILINE,
+)
+IN_OBJECTIVE_C = re.compile(rb"^[ \t]*(?:@(?:interface|protocol|class|import)\b|#[ \t]*import\b)", re.MULTILINE)
+# What stands behind a name that is called, where that is not only a bracket. Shell and Ruby need nothing there.
+CALLED_AS = {
+    "shell": rb"(?![\w-])",
+    "ruby": rb"(?!\w)",
+    # Also `load?.(id)` and `load<Order>(id)`.
+    "javascript": rb"\s{0,20}(?:\(|\?\.\s{0,9}[(<]|<)",
+    "csharp": rb"\s{0,20}[(<]",
+    "cpp": rb"\s{0,20}[(<]",
+    "kotlin": rb"\s{0,20}[(<{]",
+    "go": rb"\s{0,20}[(\[]",
+    "rust": rb"\s{0,20}(?:\(|::\s{0,9}<)",
+}
 # Programs named on the first line of a script.
 INTERPRETERS = {
     "sh": "Shell", "bash": "Shell", "zsh": "Zsh", "dash": "Shell", "ksh": "Shell", "node": "JavaScript",
@@ -72,6 +103,7 @@ MAX_LISTED = 100_000_000
 MAX_NAMED = 50_000_000
 # What it may use to name the files that `exclude` left out.
 MAX_EXCLUDED = 5_000_000
+LATE = "not reached before the time limit of the whole scan"
 TOO_MUCH = "the report was already too large to add more"
 TOO_MUCH_IN_FILE = "what was found in it is too large for a report"
 
@@ -98,6 +130,7 @@ class FileResult:
     messages: list[MessageEntry] = field(default_factory=list)
     statuses: Counter = field(default_factory=Counter)
     partly_read: bool = False
+    by_program: bool = False
     problem: str = ""
     # The size of what it adds to a report.
     size: int = 0
@@ -112,6 +145,8 @@ class FileResult:
     # Each line looked for in it, after its place in the list of what is looked for.
     wanted: list[tuple[int, int]] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
+    # What the comments say about the functions and classes around the lines asked about.
+    told: list[Told] = field(default_factory=list)
     # How often each name asked about seems to be called, before the file is taken apart.
     named: Counter = field(default_factory=Counter)
     # True when there was no room for every text, which then are not kept for another search.
@@ -135,6 +170,8 @@ class ScanResult:
     unchecked: Counter = field(default_factory=Counter)
     unchecked_examples: dict[str, list[str]] = field(default_factory=dict)
     partly_read: list[str] = field(default_factory=list)
+    # Files that say a program wrote them, so that what they report is listed and not judged.
+    by_program: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     skipped_folders: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
@@ -219,18 +256,49 @@ def language_of(file: Path, links: bool = True) -> str | None:
         # Videos and Qt's translations have the same extension.
         if _is_video(first) or first.lstrip(b"\xef\xbb\xbf \r\n\t").startswith((b"<?xml", b"<!DOCTYPE TS")):
             return None
+    if suffix == ".m" and IN_MATLAB.match(first_bytes(file, links)):
+        return "MATLAB"
+    if is_schema(file):
+        return "YAML"
     if suffix in BY_EXTENSION:
-        return BY_EXTENSION[suffix].name
+        language = BY_EXTENSION[suffix].name
+        # Drupal has scripts called `.sh` that are PHP.
+        return _named_first(file, links) or language if suffix == ".sh" else language
     if suffix in UNCHECKED:
         return UNCHECKED[suffix]
+    if file.name in BY_FILE_NAME:
+        return BY_FILE_NAME[file.name]
     first = first_bytes(file, links).split(b"\n")[0].decode("utf-8", "replace")
     if first.startswith("<?php"):
         return "PHP"
     if not first.startswith("#!"):
         return None
+    return _interpreter(first)
+
+
+def _interpreter(first: str) -> str:
+    """The language of the program that the first line of a script names."""
     words = [w.rsplit("/", 1)[-1] for w in first[2:].split() if not w.startswith("-") and "=" not in w]
     program = next((w for w in words if w != "env"), "")
     return INTERPRETERS.get(program.rstrip("0123456789."), UNKNOWN)
+
+
+def _named_first(file: Path, links: bool) -> str | None:
+    """PHP, when a script says on its first line that this runs it."""
+    first = first_bytes(file, links).split(b"\n")[0].decode("utf-8", "replace")
+    return "PHP" if first.startswith("#!") and _interpreter(first) == "PHP" else None
+
+
+def _header_language(file: Path, beside: dict[Path, set[str]], links: bool) -> str:
+    """What a header is written in, which its name does not tell. `beside` holds the languages in each folder."""
+    source = read_file(str(file), MAX_BYTES, links=links)
+    if IN_OBJECTIVE_C.search(source):
+        return OBJECTIVE_CPP if IN_CPP.search(source) else OBJECTIVE_C
+    if IN_CPP.search(source):
+        return CPP
+    near = next((beside[folder] for folder in file.parents if folder in beside), {C})
+    # One that both of them use has to be C.
+    return C if C in near else CPP
 
 
 def scan_source(
@@ -330,7 +398,8 @@ def _scan_once(
     path: str, source: bytes, frameworks: tuple[str, ...], language: str | None,
     known: dict[str, Known] | None = None, search: Search | None = None,
 ) -> FileResult:
-    pack = BY_NAME[language] if language else BY_EXTENSION[Path(path).suffix.lower()]
+    language = language or ("YAML" if is_schema(Path(path)) else BY_EXTENSION[Path(path).suffix.lower()].name)
+    pack = BY_NAME[language]
     # Framework packs so far belong to PHP.
     extra = frameworks if pack.rule_pack == "php" else ()
     rules = replace(
@@ -352,6 +421,7 @@ def _scan_once(
         handlers=len(facts.handlers),
         statuses=Counter(m.status for m in messages),
         partly_read=facts.partly_read,
+        by_program=facts.by_program,
         texts=facts.texts,
         around=_around(path, source, facts.around, search),
         wanted=[(place, line) for place, file, line in search.places if file == path] if search is not None else [],
@@ -385,6 +455,10 @@ def _keep_what_is_looked_for(result: FileResult, search: Search) -> None:
     result.texts = [text for text in result.texts if text.hits]
     for one in result.messages:
         one.hits = search.hits(one.text) if one.text else []
+        for filled in one.filled:
+            # Somebody may only have seen what was put into it.
+            had = {hit.looked_for for hit in one.hits}
+            one.hits += [hit for hit in search.hits(filled.text) if hit.looked_for not in had]
         # What is judged of a text can be less than all of it, and a text in the same call was reported with it.
         known, last = {hit.looked_for for hit in one.hits}, one.line + one.source.count("\n")
         for text in result.texts:
@@ -457,7 +531,7 @@ def _here(do: Callable[[Job], FileResult], job: Job) -> FileResult:
 # What a kept result is made of.
 KINDS = {
     kind.__name__: kind
-    for kind in (FileResult, Finding, Place, MessageEntry, PlainText, Links, Written, PassedOn, Step)
+    for kind in (FileResult, Finding, Place, MessageEntry, Filled, PlainText, Links, Written, PassedOn, Step)
 }
 
 
@@ -504,6 +578,17 @@ def _scan_file_apart(
         return FileResult(shown, problem=f"{shown}: could not be checked ({type(error).__name__}: {error})")
 
 
+def _named_in_objective_c(source: bytes, names: frozenset[str]) -> Counter[str]:
+    """How often functions, and methods such as `save:error:`, are named. Of a method the first word is looked for."""
+    named: Counter[str] = Counter()
+    for name in names:
+        first, colon, _ = name.partition(":")
+        end = rb"\s{0,20}:" if colon else rb"\s{0,20}[(\]]"
+        if count := len(re.findall(rb"(?<!\w)" + re.escape(first.encode()) + end, source)):
+            named[name] = count
+    return named
+
+
 def _calls_in(job: Job, names: frozenset[str], apart: bool) -> FileResult:
     """The calls in one file to functions of these names, or only about how many there are of each."""
     full, shown, _, language, _ = job
@@ -512,12 +597,9 @@ def _calls_in(job: Job, names: frozenset[str], apart: bool) -> FileResult:
         pack = BY_NAME[language]
         if not apart:
             any_of = b"|".join(re.escape(name.encode()) for name in sorted(names))
-            # A shell calls a function by its name alone.
-            end = {
-                "shell": rb"(?![\w-])",
-                # Also `load?.(id)` and `load<Order>(id)`.
-                "javascript": rb"\s{0,20}(?:\(|\?\.\s{0,9}[(<]|<)",
-            }.get(pack.rule_pack, rb"\s{0,20}\(")
+            end = CALLED_AS.get(pack.rule_pack, rb"\s{0,20}\(")
+            if pack.name == OBJECTIVE_C:
+                return FileResult(shown, language, named=_named_in_objective_c(source, names))
             found = re.findall(rb"(?<!\w)(" + any_of + rb")" + end, source)
             return FileResult(shown, language, named=Counter(name.decode() for name in found))
         rules = replace(_rules((pack.rule_pack,)), path=shown, calls_to=names)
@@ -536,6 +618,27 @@ def callers(
     Without `apart` a file is not taken apart, and only `named` is known.
     """
     return _each(partial(_calls_in, names=names, apart=apart), jobs, _workers(None), True, until)
+
+
+def _told_in(job: Job, lines: dict[str, frozenset[int]]) -> FileResult:
+    """What is written in one file about the functions and classes around these lines."""
+    full, shown, _, language, _ = job
+    try:
+        pack = BY_NAME[language]
+        rules = replace(_rules((pack.rule_pack,)), path=shown, told_at=lines[shown])
+        facts = pack.read(read_file(full, MAX_BYTES, links=False), rules, Path(shown).suffix.lower())
+        return FileResult(shown, language, told=facts.told)
+    except OSError as error:
+        return FileResult(shown, problem=f"{shown}: could not be read ({error.strerror})")
+    except Exception as error:  # noqa: BLE001 - one odd file must not end the search, and it is named
+        return FileResult(shown, problem=f"{shown}: could not be checked ({type(error).__name__}: {error})")
+
+
+def comments(
+    jobs: list[Job], lines: dict[str, frozenset[int]], until: float | None = None
+) -> Iterator[FileResult]:
+    """Each file that `lines` names, with the comments about what is around those lines. Read in other processes."""
+    return _each(partial(_told_in, lines=lines), [job for job in jobs if job[1] in lines], _workers(None), True, until)
 
 
 def _workers(jobs: int | None) -> int:
@@ -589,7 +692,7 @@ def _lost(job: Job, why: str) -> FileResult:
     if why == TOO_SLOW:
         return FileResult(shown, problem=f"{shown}: stopped after {MAX_SECONDS} seconds")
     if why == NOT_REACHED:
-        return FileResult(shown, problem=f"{shown}: not reached before the time limit of the whole scan")
+        return FileResult(shown, problem=f"{shown}: {LATE}")
     return FileResult(shown, problem=f"{shown}: could not be checked (its parser crashed or ran out of memory)")
 
 
@@ -650,6 +753,8 @@ def scan(
     until = time.monotonic() + seconds if seconds else None
     before = files_at(top.parent if root.is_file() else top, changed_since, until) if changed_since else {}
     work: list[Job] = []
+    headers: list[tuple[int, Path, str, bool]] = []
+    beside: dict[Path, set[str]] = {}
     exclude = [pattern for pattern in exclude or [] if pattern]
     used: set[str] = set()
 
@@ -682,17 +787,44 @@ def scan(
             if os.access(file, os.X_OK) or file == top or file.suffix.lower() in BY_EXTENSION:
                 result.name(result.problems, f"{shown}: could not be read ({error.strerror})")
             return
+        if file.suffix.lower() == HEADER:
+            headers.append((len(work), file, shown, drupal))
+            return
+        if language in (C, CPP, OBJECTIVE_C):
+            for folder in file.parents:
+                beside.setdefault(folder, set()).add(CPP if language == CPP else C)
+                if folder == top:
+                    break
+        sort(file, shown, drupal, language, len(work))
+
+    def sort(file: Path, shown: str, drupal: bool, language: str | None, place: int) -> None:
         if language in BY_NAME and languages and language not in languages:
             result.left_out[language] += 1
         elif language in BY_NAME:
-            work.append((str(file), shown, ("drupal",) if drupal else (), language, all_messages or search is not None))
+            keep_messages = all_messages or search is not None
+            work.insert(place, (str(file), shown, ("drupal",) if drupal else (), language, keep_messages))
         elif language is not None:
             result.skip(language, shown)
+
+    def take_headers() -> None:
+        """What a header is depends on the files beside it, which are only known once all of them are listed."""
+        # From the last one to the first, so that each place is still the one it was.
+        for place, file, shown, drupal in reversed(headers):
+            try:
+                if until is not None and time.monotonic() >= until:
+                    result.name(result.problems, f"{shown}: {LATE}")
+                    continue
+                language = _header_language(file, beside, file == top)
+            except OSError as error:
+                result.name(result.problems, f"{shown}: could not be read ({error.strerror})")
+                continue
+            sort(file, shown, drupal, language, place)
 
     if root.is_file():
         drupal = _inside_drupal(root)
         # The person named this one, so a link is followed here and nowhere else.
         take(top, shown_name(root.name), drupal)
+        take_headers()
         if not (work or result.unchecked or result.left_out or result.problems):
             result.skip(UNKNOWN, shown_name(root.name))
     else:
@@ -748,12 +880,13 @@ def scan(
                     result.name(result.problems, f"{shown}: could not be read ({error.strerror})")
                     continue
                 if stat.S_ISLNK(kind):
-                    if suffix in BY_EXTENSION or suffix in UNCHECKED:
+                    if suffix in BY_EXTENSION or suffix in UNCHECKED or full.name in BY_FILE_NAME or is_schema(full):
                         result.name(result.links, shown)
                     continue
                 if not stat.S_ISREG(kind):
                     continue
                 take(full, shown, here in drupal_roots)
+        take_headers()
 
     if not root.is_file():
         result.unused_exclude = [p for p in dict.fromkeys(exclude) if p not in used]
@@ -842,6 +975,8 @@ def scan(
                 result.files.append(file)
         if file.partly_read:
             result.name(result.partly_read, file.path)
+        if file.by_program:
+            result.name(result.by_program, file.path)
     if result.not_named:
         result.problems.append(f"{result.not_named:,} more paths are not named here, the list was already too long")
     if earlier is not None:

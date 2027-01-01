@@ -33,8 +33,8 @@ STYLES = {
 # Bold has the color the terminal gives its text, so it can be read on white as well.
 BOLD = "1"
 # The lines of the report, and what stands for them where these characters cannot be written.
-DRAWN = {"part": "\u2501", "file": "\u2500", "code": "\u2502", "way": "\u2022"}
-PLAIN = {"part": "=", "file": "-", "code": "|", "way": "-"}
+DRAWN = {"part": "\u2501", "file": "\u2500", "code": "\u2502", "way": "\u2022", "here": "\u2190"}
+PLAIN = {"part": "=", "file": "-", "code": "|", "way": "-", "here": "<-"}
 
 # The words of each language, those that steer the program first.
 CURLY_CONTROL = "if else for while do switch case default break continue return try catch finally throw"
@@ -62,6 +62,57 @@ WORDS_OF = {
         "final abstract extends implements interface enum record class import package this super instanceof throws "
         "synchronized native transient volatile",
     ),
+    "Kotlin": (
+        "if else for while do when break continue return throw try catch finally",
+        "null true false val var fun class object interface enum data sealed companion package import this super is as "
+        "in out by constructor init get set private protected internal public open abstract final override lateinit "
+        "const inline suspend operator infix vararg typealias annotation reified tailrec external expect actual where",
+    ),
+    "C#": (
+        f"{CURLY_CONTROL} foreach goto yield await when",
+        "new null true false void int uint long ulong short ushort byte sbyte char decimal double float bool string "
+        "object dynamic var const static public private protected internal sealed abstract override virtual partial "
+        "readonly required async interface enum record struct class namespace using this base is as in out ref "
+        "params get set init value lock checked unchecked fixed unsafe delegate event operator implicit explicit "
+        "typeof nameof default extern volatile global where",
+    ),
+    "C++": (
+        f"{CURLY_CONTROL} goto co_await co_return co_yield",
+        "new delete nullptr NULL true false void bool char char8_t char16_t char32_t wchar_t short int long float "
+        "double signed unsigned size_t auto const constexpr consteval constinit static inline extern mutable volatile "
+        "register thread_local explicit virtual override final public private protected friend class struct union enum "
+        "namespace using typedef typename template concept requires operator this sizeof alignof alignas decltype "
+        "noexcept static_cast dynamic_cast const_cast reinterpret_cast static_assert and or not",
+    ),
+    "C": (
+        f"{CURLY_CONTROL} goto",
+        "NULL true false void bool char short int long float double signed unsigned size_t const static inline extern "
+        "volatile register restrict struct union enum typedef sizeof",
+    ),
+    "Objective-C": (
+        f"{CURLY_CONTROL} goto in",
+        "nil Nil NULL YES NO true false void bool BOOL char short int long float double signed unsigned id SEL IMP "
+        "instancetype NSInteger NSUInteger const static inline extern volatile struct union enum typedef sizeof self "
+        "super interface implementation protocol property synthesize dynamic selector end import autoreleasepool "
+        "synchronized nonatomic atomic strong weak copy assign retain readonly readwrite nullable nonnull",
+    ),
+    "Go": (
+        "if else for range switch case default break continue return goto fallthrough select defer go",
+        "nil true false iota var const type struct interface func map chan package import error string bool byte rune "
+        "any int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 uintptr float32 float64 complex64 complex128",
+    ),
+    "Ruby": (
+        "if elsif else unless case when in then end for while until do break next redo return begin rescue ensure "
+        "retry raise fail throw catch yield",
+        "nil true false def class module self super and or not alias undef defined? include extend prepend private "
+        "protected public attr_reader attr_writer attr_accessor lambda proc loop require require_relative",
+    ),
+    "Rust": (
+        "if else match for while loop in break continue return yield await",
+        "true false let mut ref const static fn async move unsafe extern pub crate self Self super mod use as where "
+        "impl trait struct enum union type dyn box macro_rules bool char str i8 i16 i32 i64 i128 isize u8 u16 u32 u64 "
+        "usize f32 f64",
+    ),
     "JavaScript": SCRIPT,
     "TypeScript": (
         SCRIPT[0],
@@ -69,6 +120,7 @@ WORDS_OF = {
         "declare readonly public private protected abstract implements keyof infer is satisfies",
     ),
     "Shell": ("if then elif else fi for while until do done case esac in select return break continue", ""),
+    "YAML": ("", "true false null"),
 }
 WORDS = {
     name: dict.fromkeys(control.split(), "control") | dict.fromkeys(other.split(), "keyword")
@@ -103,12 +155,33 @@ CURLY = _tokens(
 )
 CODE = {
     "Python": _tokens(r"(?P<comment>\#[^\n]*)", TEXT, NUMBER, NAME),
+    "Ruby": _tokens(
+        r"(?P<comment>(?:(?<=\s)|(?<![\s\S]))\#(?!\{)[^\n]*)", TEXT,
+        r"(?P<variable>@{1,2}\w+|(?<!:):[^\W\d]\w*[?!]?)",
+        NUMBER, r"(?P<name>\$?[^\W\d]\w*[?!]?(?!=))(?P<call>(?=\s?\())?", r"(?P<word>[^\W\d]\w*)",
+    ),
     "PHP": _tokens(r"(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z)|\#(?!\[)[^\n]*)", TEXT, NUMBER, NAME),
     "Shell": _tokens(
         r"(?P<comment>(?:(?<=\s)|(?<![\s\S]))\#[^\n]*)", TEXT, r"(?P<variable>\$(?:\{[^}\n]*\}?|\w+|[?!@*\#$-]))",
         r"(?P<function>(?:(?<=[|&;(]\s)|(?<=\n)|(?<![\s\S]))[^\W\d][\w.-]*(?![\w.=-]))", r"(?P<word>[\w./-]+)",
     ),
+    "YAML": _tokens(
+        r"(?P<comment>(?:(?<=\s)|(?<![\s\S]))\#[^\n]*)", r"(?P<variable>(?:(?<=[\s{,])|(?<![\s\S]))[\w.-]+(?=:\s))",
+        r"""(?P<text>"(?:[^"\\]|\\.)*+"?|'(?:[^']|'')*+'?)""", NUMBER, r"(?P<word>[^\s'\"#{},]+)",
+    ),
     "Java": CURLY,
+    "Kotlin": CURLY,
+    "C#": CURLY,
+    "C++": CURLY,
+    "C": CURLY,
+    "Objective-C": CURLY,
+    "Go": CURLY,
+    "Rust": _tokens(
+        SLASHES,
+        r"""(?P<text>\bb?r(?P<marks>\#{0,10})".*?(?:"(?P=marks)|\Z)|"(?:[^"\\]|\\.)*+"?"""
+        r"""|'(?:[^'\\\n]|\\[^\n][^'\n]{0,10})')""",
+        r"(?P<variable>'[a-z_]\w*)", NUMBER, r"(?P<name>[^\W\d]\w*)(?P<call>(?=!?\())?",
+    ),
     "JavaScript": CURLY,
     "TypeScript": CURLY,
 }
@@ -118,7 +191,7 @@ MARKUP = _tokens(
     r"""(?P<text>(?<==)(?:"[^"]*"?|'[^']*'?))""",
 )
 # Their code is markup or a script.
-PAGES = {"HTML", "Twig", "Svelte"}
+PAGES = {"HTML", "Twig", "Svelte", "Vue"}
 
 
 def _exact() -> bool:

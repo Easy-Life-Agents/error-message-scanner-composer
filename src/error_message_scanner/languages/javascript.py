@@ -3,13 +3,14 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Iterator
+from itertools import islice
 
 import tree_sitter_javascript
-from tree_sitter import Node
+from tree_sitter import Node, Parser, Tree
 
 from ..model import SCREEN, Function, Handler, Message
 from ..rules import CallRule, Rules
-from .base import Above, Arguments, State, line_of, receiver_of, text_of
+from .base import Above, Arguments, State, line_of, parse_without, receiver_of, text_of
 from .curly import CurlyPack
 
 IDLE = {"continue_statement", "empty_statement"}
@@ -18,8 +19,11 @@ FUNCTIONS = {"arrow_function", "function_expression"}
 SHOWN = CallRule(names=frozenset(), goes_to=SCREEN, text_only=True, in_catch=True)
 SHOWN_PROPERTIES = {"textContent", "innerText", "innerHTML"}
 MAX_ARGUMENTS = 10
+MAX_CUTS = 5_000
 EXPORTS = {"exports", "module.exports"}
 HOLDERS = {"variable_declarator", "pair", "assignment_expression", "field_definition", "public_field_definition"}
+# A variable called `using`, which the parser takes for the new word of that name. It reads `ug`.
+CALLED_USING = re.compile(rb"(?<![\w$.])u(sin)g(?=\s*=(?![=>]))")
 MESSAGE_KEYS = {"error", "message", "detail", "msg"}
 
 
@@ -48,6 +52,9 @@ class JavaScriptPack(CurlyPack):
 
     def grammar(self, extension: str = "") -> object:
         return tree_sitter_javascript.language()
+
+    def parse(self, parser: Parser, source: bytes) -> Tree:
+        return parse_without(parser, source, [one.span(1) for one in islice(CALLED_USING.finditer(source), MAX_CUTS)])
 
     def is_handler(self, node: Node, above: Above | None) -> bool:
         """A `catch` block, or a function handed to `catch`, to `then` as its second one, or to `catchError`."""

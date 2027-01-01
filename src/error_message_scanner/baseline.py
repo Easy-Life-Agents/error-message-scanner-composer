@@ -116,7 +116,10 @@ class Baseline:
     with_texts: bool
 
     def has(self, finding: Finding) -> bool:
-        return finding.fingerprint in self.names or (not self.with_texts and finding.old_fingerprint in self.names)
+        names = {finding.fingerprint, finding.vague_fingerprint}
+        if not self.with_texts:
+            names.add(finding.old_fingerprint)
+        return not self.names.isdisjoint(names)
 
 
 def read(path: Path) -> Baseline:
